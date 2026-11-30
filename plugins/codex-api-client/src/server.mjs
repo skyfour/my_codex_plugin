@@ -16,10 +16,15 @@ const sidebarIcons=[{src:`data:image/svg+xml;base64,${readFileSync(new URL('../a
 export const defaultDataDirectory=()=>process.env.CODEX_API_CLIENT_DATA_DIR||join(homedir(),'Library','Application Support','Codex API Client');
 export function createServer({directory=defaultDataDirectory(),secrets}={}) {
   const store=new Store(directory,secrets),service=new ApiService(store);
-  const server=new McpServer({name:'codex-api-client',version:'0.3.5',icons:sidebarIcons});
+  const server=new McpServer({name:'codex-api-client',version:'0.3.6',icons:sidebarIcons});
   const publishedTools=[];
-  registerAppResource(server,'Codex API Client',APP_URI,{_meta:{ui:{prefersBorder:false,csp:{connectDomains:[],resourceDomains:[]}}}},async()=>({
-    contents:[{uri:APP_URI,mimeType:RESOURCE_MIME_TYPE,text:await readFile(new URL('../dist/index.html',import.meta.url),'utf8'),_meta:{ui:{prefersBorder:false,csp:{connectDomains:[],resourceDomains:[]}}}}],
+  const appResourceMeta={ui:{
+    prefersBorder:false,
+    csp:{connectDomains:[],resourceDomains:[]},
+    permissions:{clipboardWrite:{}},
+  }};
+  registerAppResource(server,'Codex API Client',APP_URI,{_meta:appResourceMeta},async()=>({
+    contents:[{uri:APP_URI,mimeType:RESOURCE_MIME_TYPE,text:await readFile(new URL('../dist/index.html',import.meta.url),'utf8'),_meta:appResourceMeta}],
   }));
   for(const [name,description,inputSchema,,readOnly,visibility]of TOOL_DEFINITIONS) {
     const config={title:name==='api_client_open'?'API 调试台':name,description,inputSchema,annotations:{readOnlyHint:readOnly,destructiveHint:name==='api_document_delete',openWorldHint:['api_run_start','api_run_draft','api_protocol_connect','api_protocol_action'].includes(name)}};

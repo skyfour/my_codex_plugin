@@ -35,12 +35,49 @@ const rawUrl=(r:any):string=>typeof r.url==='string'?r.url:r.url?.raw||`${r.url?
 const nodeOf=(tab:Tab|undefined):any=>!tab?null:tab.itemId?findItem(tab.doc.data,tab.itemId)?.item:tab.doc.data;
 const titleOf=(tab:Tab)=>nodeOf(tab)?.name||nodeOf(tab)?.info?.name||(tab.doc.kind==='globals'?'全局变量':'未命名');
 
+async function copyResponseText(text:string){
+  try {
+    if(navigator.clipboard?.writeText){
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // The embedded host may decline the asynchronous clipboard request.
+  }
+
+  const active=document.activeElement;
+  const field=document.createElement('textarea');
+  field.value=text;
+  field.readOnly=true;
+  field.tabIndex=-1;
+  field.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  field.addEventListener('copy',event=>{
+    if(event.clipboardData){
+      event.clipboardData.setData('text/plain',text);
+      event.preventDefault();
+    }
+  },{once:true});
+  document.body.append(field);
+  try {
+    field.focus({preventScroll:true});
+    field.select();
+    if(document.execCommand?.('copy'))return true;
+  } catch {
+    // Both browser copy paths may be unavailable.
+  } finally {
+    field.remove();
+    if(active instanceof HTMLElement&&active.isConnected)active.focus({preventScroll:true});
+  }
+  return false;
+}
+
 function App(){
   const [state,setState]=useState<State>(empty),[tabs,setTabs]=useState<Tab[]>([]),[active,setActive]=useState('');
   const [collectionSearch,setCollectionSearch]=useState(''),[sidebarOpen,setSidebarOpen]=useState(true);
   const collectionSearchInput=useRef<HTMLInputElement>(null),editorViews=useRef(new Map<string,string>()),scriptViews=useRef(new Map<string,string>()),startLock=useRef(false);
   const [section,setSection]=useState('collections'),[editorTab,setEditorTab]=useState('参数'),[scriptStage,setScriptStage]=useState('prerequest');
   const [theme,setTheme]=useState('light'),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [manualCopyBody,setManualCopyBody]=useState('');
   const [environment,setEnvironment]=useState(''),[busy,setBusy]=useState(false),[results,setResults]=useState<Record<string,any>>({}),[responseTab,setResponseTab]=useState('正文'),[responseIndex,setResponseIndex]=useState(0);
   const [modal,setModal]=useState(''),[importText,setImportText]=useState(''),[importFiles,setImportFiles]=useState<Record<string,string>>({}),[importWarnings,setImportWarnings]=useState<string[]>([]),[confirm,setConfirm]=useState<{text:string,action:()=>void}|null>(null);
   const [transferBusy,setTransferBusy]=useState(false),[importDone,setImportDone]=useState(false);
@@ -479,7 +516,11 @@ function App(){
         <section {...paneProps('response')}><div className="response-heading"><b>响应</b>{result&&<button className="text-button" onClick={()=>safe(()=>download('run-report.json',stringify(result)))}>导出报告</button>}{selectedResponse&&<><span className={'status-code '+(selectedResponse.code>=400?'bad':'')}>{selectedResponse.code} {selectedResponse.status}</span><span>{Math.round(selectedResponse.time)} ms</span><span>{Math.round((selectedResponse.size?.body||0)/1024*10)/10} KB</span></>}{running&&<><span className="spinner"/><span>请求执行中</span><button className="text-button" onClick={()=>safe(()=>call('api_run_cancel',{runId:result.id}))}>取消</button></>}{result&&result.status!=='running'&&<small>{({completed:'运行完成',cancelled:'已取消',failed:'运行失败'} as any)[result.status]}</small>}{paneControls('response')}</div>
         {result?<><div className="response-tools"><nav>{['正文','响应头','Cookie','断言','日志','变量变化'].map(label=><button key={label} className={responseTab===label?'active':''} onClick={()=>setResponseTab(label)}>{label}{label==='断言'&&<small>{result.assertions.length}</small>}</button>)}</nav>{result.responses.length>1&&<select aria-label="选择响应" value={responseIndex} onChange={e=>setResponseIndex(Number(e.target.value))}>{result.responses.map((r:any,i:number)=><option key={i} value={i}>{i+1}. {r.name} · {r.code}</option>)}</select>}</div>
         {result.errors.length>0&&<div className="run-errors">{result.errors.map((e:any,i:number)=><p key={i}>{e.message}</p>)}</div>}
-        <div className={"response-content"+(responseTab==='正文'?" response-body-content":"")}>{responseTab==='正文'&&<ResponsePreview response={selectedResponse} onCopy={body=>safe(async()=>{await navigator.clipboard.writeText(body);setNotice('已复制响应');})}/>}
+        <div className={"response-content"+(responseTab==='正文'?" response-body-content":"")}>{responseTab==='正文'&&<ResponsePreview response={selectedResponse} onCopy={body=>safe(async()=>{
+          setNotice('');
+          if(await copyResponseText(body))setNotice('已复制响应');
+          else {setManualCopyBody(body);setModal('copy-response');}
+        })}/>}
         {responseTab==='响应头'&&<ReadTable rows={selectedResponse?.headers||[]}/>}{responseTab==='Cookie'&&<ReadTable rows={(selectedResponse?.cookies||[]).map((c:any)=>({key:c.name||c.key,value:c.value}))}/>}
         {responseTab==='断言'&&<div className="assertions">{!result.assertions.length&&<p className="muted">在响应后脚本中添加 pm.test() 查看断言结果。</p>}{result.assertions.map((a:any,i:number)=><div key={i} className={'assertion '+(a.error?'fail':'pass')}><span>{a.skipped?'跳过':a.error?'失败':'通过'}</span><b>{a.name}</b>{a.error&&<p>{a.error.message}</p>}</div>)}</div>}
         {responseTab==='日志'&&<div className="logs">{result.logs.map((l:any,i:number)=><pre key={i}><small>{l.level}</small> {l.messages.map((v:any)=>typeof v==='string'?v:stringify(v)).join(' ')}</pre>)}</div>}
@@ -489,6 +530,11 @@ function App(){
       </main>
     </div>
     {menu&&<TreeMenu target={menu.target} x={menu.x} y={menu.y} onClose={()=>setMenu(null)} onChoose={action=>chooseTree(action,menu.target)}/>}
+    {modal==='copy-response'&&<Modal title="手动复制响应" wide onClose={()=>{setManualCopyBody('');setModal('');}}>
+      <p>自动复制不可用。正文已选中，请按 ⌘C 或 Ctrl+C。</p>
+      <textarea aria-label="完整响应正文" data-dialog-focus rows={12} readOnly spellCheck={false}
+        value={manualCopyBody} onFocus={event=>event.currentTarget.select()}/>
+    </Modal>}
     {modal==='rename'&&<Modal title="重命名" onClose={()=>setModal('')}><form onSubmit={e=>{e.preventDefault();safe(renameTarget);}}><label>名称<input aria-label="新名称" value={rename} onChange={e=>setRename(e.target.value)} autoFocus/></label><footer><button type="button" onClick={()=>setModal('')}>取消</button><button className="primary" disabled={!rename.trim()||changingStructure}>保存名称</button></footer></form></Modal>}
     {modal==='backup'&&<WorkspaceBackup context={{selectedEnvironment:environment,ui:{theme,sidebarOpen,responseTab}}} onClose={()=>setModal('')} onRestored={async()=>{await preferenceWrites.current;preferencesHydrated.current=false;await refresh();}}/>}
     {modal==='import' &&<Modal title="导入请求" wide onClose={()=>{if(!transferBusy)setModal('');}}><p className="muted">选择工作区备份，一次导入集合、环境、全局变量及 API 脚本；也兼容 Postman Collection v2.1、环境 JSON、cURL、OpenAPI3/Swagger2 JSON/YAML 和 HAR。</p><textarea aria-label="导入内容" rows={8} disabled={transferBusy||importDone} value={importText} onChange={e=>setImportText(e.target.value)} placeholder="curl 'http://localhost:3000/users'"/><label className="file-picker">或选择导入文件<input aria-label="选择导入文件" type="file" disabled={transferBusy||importDone} accept=".json,.txt,.yaml,.yml,.har" onChange={e=>{const f=e.target.files?.[0];if(f)safe(async()=>{setImportFiles({});if(f.size>20*1024*1024)throw new Error('导入文件不能超过 20 MB');setImportText(await f.text());});}}/></label><label className="file-picker">补充 OpenAPI 本地依赖（不会自动读取磁盘或联网）<input aria-label="OpenAPI 本地依赖文件" type="file" multiple accept=".json,.yaml,.yml" disabled={transferBusy||importDone} onChange={e=>{const files=Array.from(e.target.files||[]);safe(()=>loadImportFiles(files));}}/></label><label className="file-picker">或选择依赖目录（相对路径以所选目录为根）<input aria-label="OpenAPI 依赖目录" type="file" {...({webkitdirectory:'',directory:''} as any)} disabled={transferBusy||importDone} onChange={e=>safe(()=>loadImportFiles(Array.from(e.target.files||[]),true))}/></label>{Object.keys(importFiles).length>0&&<><p>{Object.keys(importFiles).join('、')}</p><button onClick={()=>setImportFiles({})}>清空依赖文件</button></>}<ImportPreview text={importText} localFiles={importFiles}/>{importWarnings.length>0&&<div className="warning">已导入，但这些能力需要调整：{importWarnings.map(w=><p key={w}>{w}</p>)}</div>}<footer><button disabled={transferBusy} onClick={()=>setModal('')}>关闭</button><button className="primary" disabled={!importText.trim()||transferBusy||importDone} onClick={()=>safe(importNow)}>{transferBusy?'导入中…':importDone?'已导入':'确认导入'}</button></footer></Modal>}

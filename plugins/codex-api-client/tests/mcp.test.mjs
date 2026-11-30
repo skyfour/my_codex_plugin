@@ -13,7 +13,10 @@ test('plugin starts over stdio, exposes app and document tools, returns real per
   t.after(async()=>{await client.close();await rm(dir,{recursive:true,force:true});});
   await client.connect(transport);
   const tools=await client.listTools();
-  assert.ok(tools.tools.some(t=>t.name==='api_client_open'&&t._meta.ui.resourceUri));
+  const appUri=tools.tools.find(t=>t.name==='api_client_open')?._meta?.ui?.resourceUri;
+  assert.equal(typeof appUri,'string');
+  const listed=await client.listResources();
+  assert.deepEqual(listed.resources.find(resource=>resource.uri===appUri)?._meta?.ui?.permissions,{clipboardWrite:{}});
   assert.ok(tools.tools.some(t=>t.name==='api_run_start'));
   assert.equal(tools.tools.find(t=>t.name==='api_run_draft')?.annotations?.openWorldHint,true);
   for(const name of ['api_backup_start','api_backup_chunk','api_backup_finish','api_backup_cancel','api_oauth_start','api_oauth_poll','api_oauth_cancel','api_oauth_refresh','api_import_interactive','api_run_draft'])assert.deepEqual(tools.tools.find(t=>t.name===name)?._meta?.ui?.visibility,['app']);
