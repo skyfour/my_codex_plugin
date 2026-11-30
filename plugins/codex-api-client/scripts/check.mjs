@@ -32,6 +32,7 @@ try{
   assert.ok(client.getServerVersion().icons?.length,'initialize must include a server icon fallback');
   assert.ok(tools.tools.find(t=>t.name==='api_run_start').inputSchema.properties.collectionId);
   const resource=await client.readResource({uri:'ui://codex-api-client/index.html'});assert.ok(resource.contents[0].text.includes('<html'));
+  assert.deepEqual(resource.contents[0]._meta?.ui?.permissions,{clipboardWrite:{}});
   const state=await client.callTool({name:'api_client_open',arguments:{}});assert.ok(state.structuredContent.collections);
   console.log(`Plugin check passed: ${tools.tools.length} tools, inline UI, SQLite, Postman Runtime`);
 }finally{await client.close();await rm(directory,{recursive:true,force:true});}

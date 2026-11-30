@@ -105,7 +105,12 @@ test('JSON responses have typed syntax colors while raw search and non-JSON rema
   await search.fill('');await page.locator('.body-toolbar').getByRole('button',{name:'原始',exact:true}).click();
   await expect(output).toHaveText(body);await expect(output.locator('[class^=tok-]')).toHaveCount(0);
   await page.locator('.body-toolbar').getByRole('button',{name:'格式化',exact:true}).click();
-  body=JSON.stringify({items:Array.from({length:5000},()=>true)});await send(page,'/many-search-matches');await search.fill('true');await expect(output.locator('mark')).toHaveCount(5000);await expect(output).toHaveText(JSON.stringify(JSON.parse(body),null,2));await search.fill('');
+  body=JSON.stringify({items:Array.from({length:5000},()=>true)});await send(page,'/many-search-matches');
+  await search.fill('true');
+  await expect(page.getByText('5000 处',{exact:true})).toBeVisible();
+  await expect(output.locator('.cm-response-current-match')).toHaveText('true');
+  expect(await output.locator('.cm-response-match').count()).toBeLessThan(500);
+  await search.fill('');
   body='<html>plain response & {{literal}}</html>';await send(page,'/plain-response');await expect(output).toHaveText(body);await expect(output.locator('span')).toHaveCount(0);
 });
 

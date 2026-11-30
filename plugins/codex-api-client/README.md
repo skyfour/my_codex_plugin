@@ -43,7 +43,9 @@ HTTP 脚本与 Runner、持续连接和原生协议各有范围限制。协议�
 
 `⌘/Ctrl + Enter` 发送，`⌘/Ctrl + S` 保存，`⌘/Ctrl + K` 搜索请求。表格末尾的空行可以直接输入，按 Enter 继续添加。
 
-侧栏支持按名称、URL 或方法搜索；也可以收起侧栏，把空间留给请求与响应。变量会提示解析值与来源，敏感值显示掩码。JSON 响应支持格式化、搜索、复制和保存。
+侧栏支持按名称、URL 或方法搜索，也可以收起侧栏，把空间留给请求与响应。变量会提示解析值与来源，敏感值显示掩码。
+
+在响应正文中输入关键词会跳到首个匹配。用搜索框旁的箭头或 `Enter`、`Shift+Enter` 可以循环跳转。自动复制不可用时，调试台会打开「手动复制响应」并选中全文，按 `⌘C` 或 `Ctrl+C` 即可。
 
 [变量与响应](docs/reference.md#变量与响应查看) · [GraphQL](docs/reference.md#graphql) · [鉴权、OAuth 与网络设置](docs/reference.md#高级鉴权与请求网络) · [协议调试](docs/reference.md#sse--websocket--socketio-交互调试)
 
