@@ -109,7 +109,9 @@ cURL 额外支持 `-G/--get`、`--data-urlencode`、`-A/--user-agent`、`-e/--re
 
 在请求体类型选择 GraphQL，编辑 query、JSON variables 和 operationName。保存/导入/导出仍使用 Postman `body.mode=graphql`；发送、脚本、断言、环境、继承认证、Cookie 和网络设置沿用 HTTP Runner。GraphQL cURL 导出为 JSON 请求体，变量 JSON 无效时拒绝导出。
 
-点击「发送 Schema introspection」后才实际访问目标，打开页面不会发送。该操作先保存草稿，再通过 `api_graphql_introspect({collectionId,itemId,environmentId?})` 使用既有 HTTP 运行链返回 runId；使用 `api_run_result` 轮询并可通过 `api_run_cancel` 取消。保存请求的 body 不改变，但原有脚本照常执行，可能写入环境等作用域。成功后选择 schema 类型，在查询中输入字段前缀或 Ctrl+Space 使用实际字段补全；服务端禁用 introspection、GraphQL 错误或 HTTP 错误会明确提示。
+点击「发送 Schema introspection」后才实际访问目标，打开页面不会发送。集合请求先保存草稿，再调用 `api_graphql_introspect`。临时请求用 `api_run_draft` 并指定 `introspect: true`。界面用本次发送的预览密钥和返回的 runId 调用 `api_run_live_result` 轮询，使用即时正文生成补全，可通过 `api_run_cancel` 取消。模型和历史仍通过 `api_run_result` 读取脱敏结果。
+
+自省不会改写已保存请求的 body。原有脚本照常执行，可能写入环境等作用域。成功后选择 schema 类型，在查询中输入字段前缀或按 Ctrl+Space 使用实际字段补全。服务端禁用 introspection、GraphQL 错误或 HTTP 错误会明确提示。
 
 
 ## 高级鉴权与请求网络

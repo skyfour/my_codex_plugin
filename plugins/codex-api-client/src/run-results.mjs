@@ -36,10 +36,16 @@ export function sanitizeRun(run,secretValues) {
   // one-character cookie must not turn a completed run into a new SQLite row.
   const {id,status,collectionId,itemId,environmentId,createdAt,completedAt,responses,...rest}=run;
   const secrets=new Set(secretValues.filter(v=>v!=null).map(String));
+  // The final jar can omit cookies rotated or removed earlier in the run.
+  for(const response of responses)for(const cookie of response.cookies||[]){
+    if(cookie?.value!=null)secrets.add(String(cookie.value));
+  }
   const protectedRun=protectCredentials({
     ...rest,responses:responses.map(({bodyBase64,itemId,...response})=>response)
   },secrets);
   secrets.delete('');
+  // JSON responses can echo a known value with escaped quotes or newlines.
+  for(const value of [...secrets])secrets.add(JSON.stringify(value).slice(1,-1));
   const values=[...secrets].sort((a,b)=>b.length-a.length);
   const clean=redact(protectedRun,values);
   const needles=values.map(s=>Buffer.from(s).toString('latin1'));

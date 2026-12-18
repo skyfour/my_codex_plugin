@@ -15,6 +15,39 @@ async function setup(t){const dir=await mkdtemp(join(tmpdir(),'api-security-'));
 test('redaction preserves property names, numbers and escaped strings',()=>{
   assert.deepEqual(redact({id:'id',time:123,body:'quote"\n123'},['id','123','quote"\n']),{id:MASK,time:123,body:MASK+MASK});
 });
+test('JSON-escaped secrets are removed from both stored body representations',()=>{
+  const value='fixture"\\\n'+randomUUID(),body=JSON.stringify({value});
+  const response={body,bodyBase64:Buffer.from(body).toString('base64')};
+  const [stored]=sanitizeRun({responses:[response]},[value]).responses;
+  assert.equal(JSON.parse(stored.body).value,MASK);
+  assert.equal(JSON.parse(Buffer.from(stored.bodyBase64,'base64').toString()).value,'[REDACTED]');
+});
+test('rotated cookies are hidden throughout history while live bodies stay intact',async t=>{
+  const {service,store}=await setup(t);
+  const values=[randomUUID(),randomUUID()],previewKey=randomUUID();
+  const server=http.createServer((req,res)=>{
+    const value=values[req.url==='/first'?0:1];
+    res.setHeader('Set-Cookie','sid='+value+'; Path=/');
+    res.end(value);
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const doc=await service.put({kind:'collection',data:{info:{name:'Rotate cookies'},
+    item:['first','second'].map(name=>({name,request:{url:'http://127.0.0.1:'+server.address().port+'/'+name},
+      event:[{listen:'test',script:{exec:['console.log(pm.response.text());']}}]}))}});
+  const {runId}=await service.start({collectionId:doc.id,previewKey});
+  await service.active.get(runId).completion;
+  const live=await service.liveResult({runId,previewKey});
+  assert.deepEqual(live.responses.map(r=>r.body),values);
+  const history=store.getRun(runId);
+  assert.equal(history.status,'completed');
+  assert.equal(history.logs.length,2);
+  for(const value of values){
+    assert.ok(!JSON.stringify(history).includes(value));
+    assert.ok(!JSON.stringify(await service.result({runId})).includes(value));
+    for(const r of history.responses)assert.ok(!Buffer.from(r.bodyBase64,'base64').includes(value));
+  }
+});
 test('preview entries expire, evict and clear without altering redacted history',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const cache=new LiveResponses(),key=randomUUID();
@@ -32,6 +65,19 @@ test('preview entries expire, evict and clear without altering redacted history'
   assert.equal(read(6).body,'A');
   cache.clear();
   assert.equal(read(6).body,MASK);
+});
+test('a masked content type alone restores the preview MIME without flagging the body',()=>{
+  const cache=new LiveResponses(),key=randomUUID();
+  const run={id:'mime',responses:[{body:'{}',headers:[{key:'Content-Type',value:'application/json; charset=utf-8'}]}]};
+  const history=sanitizeRun(run,['json']);
+  assert.equal(history.responses[0].bodyRedacted,undefined);
+  assert.ok(!history.responses[0].headers[0].value.includes('json'));
+  cache.retain(key,run,history);
+  const [response]=cache.apply(key,structuredClone(history)).responses;
+  assert.equal(response.mime,'application/json');
+  assert.equal(response.body,'{}');
+  assert.equal(response.bodyRedacted,undefined);
+  cache.clear();
 });
 test('short secrets cannot change run identity, lifecycle, or unrelated bytes via Base64',async t=>{
   const {service,store}=await setup(t);

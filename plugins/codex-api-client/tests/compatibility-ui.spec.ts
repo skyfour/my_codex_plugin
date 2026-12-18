@@ -4,10 +4,15 @@ test('GraphQL edits persist unknown fields, explicit introspection supplies real
  await page.goto('http://127.0.0.1:47891');let introspections=0;
  page.on('request',r=>{if(r.url().includes('/api/api_graphql_introspect'))introspections++;});
  const name='GraphQL-'+test.info().testId;
- const {document:doc}=await api(page,'api_import',{text:JSON.stringify({info:{name},'x-unknown':{preserve:true},item:[{id:'graphql',name:'GraphQL',request:{method:'POST',url:'http://127.0.0.1:47892/graphql','x-request':42,body:{mode:'graphql',graphql:{query:'query Saved { hello }',variables:'{}',operationName:'Saved','x-query':3},'x-body':true}}}]})});
+ const {document:doc}=await api(page,'api_import',{text:JSON.stringify({info:{name},variable:[{key:'schemaCollision',value:'hello',type:'secret'}],'x-unknown':{preserve:true},item:[{id:'graphql',name:'GraphQL',request:{method:'POST',url:'http://127.0.0.1:47892/graphql','x-request':42,body:{mode:'graphql',graphql:{query:'query Saved { hello }',variables:'{}',operationName:'Saved','x-query':3},'x-body':true}}}]})});
  await page.getByLabel('刷新工作区').click();const tree=page.locator('.collection').filter({has:page.locator('.collection-head').getByRole('button',{name,exact:true})});await tree.getByRole('button',{name:'GraphQL',exact:true}).click();await page.getByRole('button',{name:'请求体',exact:true}).click();
  await expect(page.getByLabel('请求体类型')).toHaveValue('graphql');await expect(page.getByTestId('graphql-query')).toContainText('query Saved');expect(introspections).toBe(0);
+ const start=page.waitForResponse(r=>r.url().endsWith('/api/api_graphql_introspect'));
  await page.getByLabel('GraphQL operationName').fill('Edited');await page.getByRole('button',{name:'发送 Schema introspection',exact:true}).click();await expect(page.getByLabel('GraphQL schema',{exact:true})).toContainText('hello');expect(introspections).toBe(1);
+ const {runId}=await (await start).json();
+ const history=await api(page,'api_run_result',{runId,includeBodies:true});
+ expect(history.responses[0].bodyRedacted).toBe(true);
+ expect(history.responses[0].body).not.toContain('hello');
  const query=page.getByTestId('graphql-query').locator('.cm-content');await query.fill('query Edited { he');await query.press('Control+Space');await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('hello');await page.locator('.cm-tooltip-autocomplete [role=option]').filter({hasText:'hello'}).click();await expect(query).toContainText('hello');await query.press('End');await query.press('Control+End');await query.press(' ');await query.press('}');
  await page.getByTestId('graphql-variables').locator('.cm-content').fill('{"name":"local"}');await page.getByRole('button',{name:'保存',exact:true}).click();
  const saved=await api(page,'api_document_get',{kind:'collection',id:doc.id});expect(saved.data['x-unknown']).toEqual({preserve:true});expect(saved.data.item[0].request['x-request']).toBe(42);expect(saved.data.item[0].request.body['x-body']).toBe(true);expect(saved.data.item[0].request.body.graphql['x-query']).toBe(3);expect(saved.data.item[0].request.body.graphql.operationName).toBe('Edited');

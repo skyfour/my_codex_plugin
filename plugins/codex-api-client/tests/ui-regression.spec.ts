@@ -172,6 +172,34 @@ test('workspace refresh removes externally deleted clean request tabs while pres
  await expect(page.getByLabel('URL',{exact:true})).toHaveValue(echo+'/keep-deleted-draft');await expect(page.getByText('未保存',{exact:true})).toBeVisible();
 });
 
+test('a delayed start cannot attach the live result to a reopened request tab',async({page})=>{
+  await setup(page);
+  await side(page,'A').last().click();
+  let release!:()=>void,started!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve),ready=new Promise<void>(resolve=>started=resolve);
+  let polls=0;
+  page.on('request',r=>{if(r.url().endsWith('/api/api_run_live_result'))polls++;});
+  await page.route('**/api/api_run_start',async route=>{
+    const response=await route.fetch();
+    started();
+    await gate;
+    await route.fulfill({response});
+  });
+  const send=page.getByRole('button',{name:'发送',exact:true});
+  await send.click();
+  await ready;
+  try {
+    await page.getByRole('button',{name:'关闭 A',exact:true}).click();
+    await side(page,'A').last().click();
+    await side(page,'B').click();
+  } finally {release();}
+  await expect(send).toBeEnabled();
+  await expect(page.getByLabel('URL',{exact:true})).toHaveValue(echo+'/b');
+  await side(page,'A').last().click();
+  await expect(page.getByTestId('response-body')).toHaveCount(0);
+  expect(polls).toBe(0);
+});
+
 test('request draft and live response survive pane expansion and popups',async({page})=>{
  const doc=await setup(page);
  await side(page,'A').last().click();

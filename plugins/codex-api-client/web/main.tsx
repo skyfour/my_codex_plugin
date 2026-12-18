@@ -20,7 +20,7 @@ import {findItem,moveItem,compatibilityMode} from '../src/collections.mjs';
 import './style.css';
 
 type Doc={kind:string,id:string,revision:number,data:any};
-type Tab={key:string,doc:Doc,itemId?:string,dirty:boolean,temporary?:boolean};
+type Tab={key:string,instance?:string,doc:Doc,itemId?:string,dirty:boolean,temporary?:boolean};
 type DropPosition='before'|'after'|'inside';
 type TreeChange='tree'|'request-drag'|'request-save';
 type Pane='request'|'response';
@@ -200,7 +200,8 @@ function App(){
 
   function open(doc:Doc,itemId?:string,temporary=false){
     const key=doc.kind+':'+doc.id+':'+(itemId||'root');
-    setTabs(all=>{if(all.some(t=>t.key===key))return all;const existing=all.find(t=>t.doc.kind===doc.kind&&t.doc.id===doc.id);return [...all,{key,doc:clone(existing?.doc||doc),itemId,temporary,dirty:temporary||existing?.dirty||false}];});
+    const instance=uid();
+    setTabs(all=>{if(all.some(t=>t.key===key))return all;const existing=all.find(t=>t.doc.kind===doc.kind&&t.doc.id===doc.id);return [...all,{key,instance,doc:clone(existing?.doc||doc),itemId,temporary,dirty:temporary||existing?.dirty||false}];});
     activateTab({key,doc,itemId,temporary,dirty:temporary});
   }
   function edit(patch:(draft:any)=>void){
@@ -268,7 +269,7 @@ function App(){
           }
         }
         const dirty=!!existing||lateEdit;
-        return all.map(t=>t.key===current.key?{key:nextKey,doc,itemId:item.id,dirty}:t.doc.kind==='collection'&&t.doc.id===saved.id?{...t,doc,dirty}:t);
+        return all.map(t=>t.key===current.key?{key:nextKey,instance:t.instance,doc,itemId:item.id,dirty}:t.doc.kind==='collection'&&t.doc.id===saved.id?{...t,doc,dirty}:t);
       });
       if(nextKey!==current.key){
         if(editorViews.current.has(current.key))editorViews.current.set(nextKey,editorViews.current.get(current.key)!);
@@ -336,6 +337,7 @@ function App(){
     startLock.current=true;setBusy(true);try{
       let r;
       const environmentId=environment||undefined,previewKey=uid();
+      const source=latest.current.tabs.find(t=>t.key===target.key);
       if(target.temporary){
         r=await call('api_run_draft',{item:nodeOf(target),environmentId,previewKey});
       }else{
@@ -343,9 +345,12 @@ function App(){
         const args:any={collectionId:saved.id,environmentId,itemId:target.itemId,previewKey};
         if(collectionRun)Object.assign(args,{options:runOptions,dataText,dataFormat});
         r=await call('api_run_start',args);
-        if(latest.current.tab?.key!==target.key)open(saved,target.itemId);
+        if(!source)open(saved,target.itemId);
       }
+      // A closed and reopened request has the same document key but a new tab.
+      if(source&&!latest.current.tabs.some(t=>t.key===source.key&&t.instance===source.instance))return;
       setResult(pendingRun(r.runId,previewKey),target.key);
+      if(source&&latest.current.tab?.key!==source.key){setModal('');return;}
       setResponseIndex(0);setResponseTab('正文');setModal('');
     }finally{startLock.current=false;setBusy(false);}
   }
@@ -361,7 +366,7 @@ function App(){
       :await call('api_graphql_introspect',{collectionId:saved.id,itemId:current.itemId,environmentId,previewKey});
     const deadline=Date.now()+125000;
     const pending=pendingRun(runId,previewKey);
-    if(latest.current.tabs.some(t=>t.key===current.key))setResult({...pending,introspecting:true},current.key);
+    if(latest.current.tabs.some(t=>t.key===current.key&&t.instance===current.instance))setResult({...pending,introspecting:true},current.key);
     try {
       while(Date.now()<deadline){
         const result=await pollRun(runId,previewKey);
