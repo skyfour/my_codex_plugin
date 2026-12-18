@@ -1,7 +1,68 @@
 import {test,expect} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
 async function api(page:any,name:string,args:any={}){return page.evaluate(async({name,args}:any)=>{const r=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-API-Token':(window as any).__DEV_TOKEN__},body:JSON.stringify(args)});const v=await r.json();if(!r.ok)throw Error(JSON.stringify(v));return v;},{name,args});}
 test('Cookie domain filtering and attribute editing remain app-only and masked',async({page})=>{await page.goto('http://127.0.0.1:47891');let state=await api(page,'api_workspace_state');await api(page,'api_document_put',{kind:'cookies',revision:state.cookies?.revision||0,data:{cookies:[{domain:'preview.test',path:'/',key:'sid',value:'synthetic-cookie'},{domain:'other.test',path:'/',key:'other',value:'other-secret'}]}});await page.reload();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('button',{name:/Cookie/}).click();await page.getByLabel('Cookie 域筛选').fill('preview');await expect(page.getByRole('button',{name:'other.test',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'preview.test',exact:true}).click();await expect(page.getByLabel('Cookie value 1')).toHaveValue('synthetic-cookie');await page.getByLabel('Cookie path 1').fill('/app');await page.getByLabel('Cookie secure 1',{exact:true}).check();await page.getByLabel('Cookie httpOnly 1',{exact:true}).check();await page.getByLabel('Cookie SameSite 1').selectOption('strict');await page.getByRole('button',{name:'保存 Cookie',exact:true}).click();state=await api(page,'api_workspace_state');expect(JSON.stringify(state.cookies)).not.toContain('synthetic-cookie');expect(state.cookies.data.cookies.find((c:any)=>c.domain==='preview.test').path).toBe('/app');});
 test('HTML and visualizer static frames block host token, fetch and navigation',async({page})=>{await page.goto('http://127.0.0.1:47891');const sentinel='http://127.0.0.1:47892/sentinel-preview';let attempts=0;page.on('request',r=>{if(r.url().includes('sentinel-preview'))attempts++;});const payload=`<meta http-equiv="refresh" content="0;url=${sentinel}"><script>try{document.body.dataset.stolen=parent.__DEV_TOKEN__}catch{};fetch('${sentinel}');location.href='${sentinel}'</script><img src="${sentinel}"><a href="${sentinel}">link</a><h1>Safe preview</h1>`;const doc=await api(page,'api_document_put',{kind:'collection',revision:0,data:{info:{name:'Preview isolation'},item:[{id:'preview-request',name:'Preview request',request:{url:'http://127.0.0.1:47892/echo',method:'GET'},event:[{listen:'test',script:{exec:[`pm.visualizer.set(${JSON.stringify(payload)});`]}}]}]}});await page.reload();await page.getByRole('button',{name:'Preview isolation',exact:true}).click();await page.getByLabel('展开 Preview isolation',{exact:true}).click();await page.getByRole('button',{name:'Preview request',exact:true}).click();await page.getByRole('button',{name:'发送',exact:true}).click();await expect(page.getByText('200 OK',{exact:true})).toBeVisible();await page.getByRole('button',{name:'可视化',exact:true}).click();const frame=page.frameLocator('iframe[title="Visualizer 预览"]');await expect(frame.locator('h1')).toHaveText('Safe preview');await expect(page.locator('iframe[title="Visualizer 预览"]')).toHaveAttribute('sandbox','');expect(await frame.locator('body').getAttribute('data-stolen')).toBeNull();await page.waitForTimeout(250);expect(attempts).toBe(0);const opaque=await frame.locator('body').evaluate(()=>{try{return (parent as any).__DEV_TOKEN__||'accessible';}catch{return 'blocked';}});expect(opaque).toBe('blocked');await page.getByRole('button',{name:'原始',exact:true}).click();await expect(page.getByTestId('response-body')).toContainText('/echo');await expect(page.getByRole('button',{name:'保存响应'})).toBeVisible();});
+test('live response, copy and save retain the original body while report and history mask it', async ({page}) => {
+  const secret='synthetic-preview-value';
+  const name='Live response privacy';
+  await page.goto('http://127.0.0.1:47891');
+  const doc=await api(page,'api_document_put',{
+    kind:'collection',revision:0,data:{
+      info:{name},
+      variable:[{key:'previewValue',value:secret,type:'secret'}],
+      item:[{name:'Echo preview value',request:{
+        method:'GET',url:'http://127.0.0.1:47892/echo',
+        header:[{key:'X-Preview',value:'{{previewValue}}'}],
+      }}],
+    },
+  });
+  try {
+    await page.reload();
+    const button=(label:string)=>page.getByRole('button',{name:label,exact:true});
+    const download=async(label:string)=>{
+      const pending=page.waitForEvent('download');
+      await button(label).click();
+      return readFile((await (await pending).path())!,'utf8');
+    };
+    await button('Echo preview value').click();
+    await button('发送').click();
+    const output=page.getByTestId('response-body');
+    await expect(output).toContainText(secret,{timeout:15000});
+    await page.getByLabel('搜索响应').fill(secret);
+    await expect(page.locator('.body-toolbar')).toContainText('1 处');
+    await page.getByLabel('搜索响应').clear();
+    await page.evaluate(()=>{
+      Object.defineProperty(navigator.clipboard,'writeText',{
+        value:async(text:string)=>{document.documentElement.dataset.copiedResponse=text;},
+      });
+    });
+    await page.locator('.body-toolbar').getByRole('button',{name:'复制',exact:true}).click();
+    const saved=await download('保存响应');
+    expect(JSON.parse(saved).headers['x-preview']).toBe(secret);
+    await expect(page.locator('html')).toHaveAttribute('data-copied-response',saved);
+    await button('原始').click();
+    await expect(output).toHaveText(saved);
+
+    const report=await download('导出报告');
+    expect(report).not.toContain(secret);
+    const [response]=JSON.parse(report).responses;
+    expect(response.body).toContain('••••••••');
+    expect(Buffer.from(response.bodyBase64,'base64').toString()).not.toContain(secret);
+    await expect(output).toHaveText(saved);
+    await page.getByLabel('搜索响应').fill(secret);
+    await button('历史').click();
+    await page.locator('.history-row').filter({hasText:name}).click();
+    await expect(page.getByLabel('搜索响应')).toHaveValue('');
+    await expect(page.getByText('正文已脱敏',{exact:true})).toBeVisible();
+    await expect(output).toContainText('••••••••');
+    await expect(output).not.toContainText(secret);
+  } finally {
+    const current=await api(page,'api_document_get',{kind:'collection',id:doc.id});
+    await api(page,'api_document_delete',{kind:'collection',id:doc.id,revision:current.revision});
+  }
+});
+
 test('copies the response through the browser when clipboard write permission is denied', async ({page}) => {
   const responseBody='plain preview\r\nsecond line';
   await page.goto('http://127.0.0.1:47891');
@@ -17,7 +78,7 @@ test('copies the response through the browser when clipboard write permission is
       }],
     },
   });
-  await page.route('**/api/api_run_result', async route=>{
+  await page.route('**/api/api_run_live_result', async route=>{
     const response=await route.fetch(),result=await response.json();
     for(const item of result.responses||[])item.body=responseBody;
     await route.fulfill({response,json:result});
@@ -87,7 +148,7 @@ test('searches and jumps between distant matches in a large formatted response',
       }],
     },
   });
-  await page.route('**/api/api_run_result', async route => {
+  await page.route('**/api/api_run_live_result', async route => {
     const response = await route.fetch();
     const result = await response.json();
     for (const item of result.responses || []) {

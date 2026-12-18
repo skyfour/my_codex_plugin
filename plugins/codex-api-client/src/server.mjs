@@ -16,7 +16,7 @@ const sidebarIcons=[{src:`data:image/svg+xml;base64,${readFileSync(new URL('../a
 export const defaultDataDirectory=()=>process.env.CODEX_API_CLIENT_DATA_DIR||join(homedir(),'Library','Application Support','Codex API Client');
 export function createServer({directory=defaultDataDirectory(),secrets}={}) {
   const store=new Store(directory,secrets),service=new ApiService(store);
-  const server=new McpServer({name:'codex-api-client',version:'0.3.6',icons:sidebarIcons});
+  const server=new McpServer({name:'codex-api-client',version:'0.3.7',icons:sidebarIcons});
   const publishedTools=[];
   const appResourceMeta={ui:{
     prefersBorder:false,
@@ -29,7 +29,12 @@ export function createServer({directory=defaultDataDirectory(),secrets}={}) {
   for(const [name,description,inputSchema,,readOnly,visibility]of TOOL_DEFINITIONS) {
     const config={title:name==='api_client_open'?'API 调试台':name,description,inputSchema,annotations:{readOnlyHint:readOnly,destructiveHint:name==='api_document_delete',openWorldHint:['api_run_start','api_run_draft','api_protocol_connect','api_protocol_action'].includes(name)}};
     const handler=async args=>{
-      try {const value=await invoke(service,name,args);return {content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value};}
+      try {
+        const value=await invoke(service,name,args);
+        // The App reads structuredContent. Do not echo live bodies into MCP text.
+        const content=name==='api_run_live_result'?[]:[{type:'text',text:JSON.stringify(value)}];
+        return {content,structuredContent:value};
+      }
       catch(error){return {isError:true,content:[{type:'text',text:error.message}]};}
     };
     const privateConfig=visibility==='app'?{...config,_meta:{ui:{visibility:['app']}}}:config;

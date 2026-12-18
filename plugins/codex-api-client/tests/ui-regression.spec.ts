@@ -23,7 +23,7 @@ test('sibling requests and collection settings share one draft without overwrite
 
 test('editing another tab during save and repeated save preserve all changes',async({page})=>{const doc=await setup(page);await side(page,'A').last().click();await page.getByLabel('URL',{exact:true}).fill(echo+'/first');let release!:()=>void,started!:()=>void;const gate=new Promise<void>(r=>release=r),observed=new Promise<void>(r=>started=r);await page.route('**/api/api_document_put',async route=>{const response=await route.fetch();started();await gate;await route.fulfill({response});});await save(page);await observed;await side(page,'B').last().click();await page.getByLabel('URL',{exact:true}).fill(echo+'/during-save');release();await expect(page.getByText('已保存',{exact:true})).toBeVisible();await expect(page.getByText('未保存',{exact:true})).toBeVisible();await page.unroute('**/api/api_document_put');await page.getByRole('button',{name:'保存',exact:true}).dblclick();await expect(page.getByText('未保存',{exact:true})).toHaveCount(0);const stored=await api(page,'api_document_get',{kind:'collection',id:doc.id});expect(stored.data.item[0].item[0].item[0].request.url).toBe(echo+'/first');expect(stored.data.item[1].request.url).toBe(echo+'/during-save');await expect(page.getByRole('alert')).toHaveCount(0);});
 
-test('request parameters headers auth body and both scripts survive tab and theme switches',async({page})=>{await setup(page);await side(page,'A').last().click();await nav(page,'参数').click();await row(page,'tag','one');await row(page,'tag','two');await nav(page,'请求头').click();await row(page,'X-Duplicate','one');await row(page,'X-Duplicate','two');await nav(page,'认证').click();await page.getByLabel('认证方式').selectOption('bearer');await page.getByLabel('Token',{exact:true}).fill('qa-token');await nav(page,'请求体').click();await page.getByLabel('请求体类型').selectOption('json');await cm(page).fill('{"message":"keep body"}');await nav(page,'脚本').click();await page.getByRole('button',{name:'请求前',exact:true}).click();await cm(page).fill('pm.variables.set("qa", "kept"); console.log("before-kept");');await page.getByRole('button',{name:'响应后',exact:true}).click();await cm(page).fill('pm.test("qa assertion",()=>pm.expect(pm.response.json().body).to.include("keep body")); console.log("after-kept"); pm.test("auth reaches server",()=>pm.expect(pm.response.json().headers.authorization).to.equal("Bearer qa-token"));');await side(page,'B').last().click();await side(page,'A').last().click();await page.getByLabel('切换主题').click();await nav(page,'请求体').click();await expect(cm(page)).toContainText('keep body');await page.getByRole('button',{name:'发送',exact:true}).click();await expect(page.getByText('运行完成',{exact:true})).toBeVisible({timeout:15000});await expect(page.getByTestId('response-body')).toContainText('/a?tag=one&tag=two');await expect(page.getByTestId('response-body')).toContainText('••••••••');await expect(page.getByTestId('response-body')).toContainText('one, two');await page.locator('.response-tools').getByRole('button',{name:/断言/}).click();await expect(page.getByText('qa assertion',{exact:true})).toBeVisible();await expect(page.getByText('通过',{exact:true})).toHaveCount(2);await page.locator('.response-tools').getByRole('button',{name:'日志',exact:true}).click();await expect(page.locator('.logs')).toContainText('before-kept');await expect(page.locator('.logs')).toContainText('after-kept');});
+test('request parameters headers auth body and both scripts survive tab and theme switches',async({page})=>{await setup(page);await side(page,'A').last().click();await nav(page,'参数').click();await row(page,'tag','one');await row(page,'tag','two');await nav(page,'请求头').click();await row(page,'X-Duplicate','one');await row(page,'X-Duplicate','two');await nav(page,'认证').click();await page.getByLabel('认证方式').selectOption('bearer');await page.getByLabel('Token',{exact:true}).fill('qa-token');await nav(page,'请求体').click();await page.getByLabel('请求体类型').selectOption('json');await cm(page).fill('{"message":"keep body"}');await nav(page,'脚本').click();await page.getByRole('button',{name:'请求前',exact:true}).click();await cm(page).fill('pm.variables.set("qa", "kept"); console.log("before-kept");');await page.getByRole('button',{name:'响应后',exact:true}).click();await cm(page).fill('pm.test("qa assertion",()=>pm.expect(pm.response.json().body).to.include("keep body")); console.log("after-kept"); pm.test("auth reaches server",()=>pm.expect(pm.response.json().headers.authorization).to.equal("Bearer qa-token"));');await side(page,'B').last().click();await side(page,'A').last().click();await page.getByLabel('切换主题').click();await nav(page,'请求体').click();await expect(cm(page)).toContainText('keep body');await page.getByRole('button',{name:'发送',exact:true}).click();await expect(page.getByText('运行完成',{exact:true})).toBeVisible({timeout:15000});await expect(page.getByTestId('response-body')).toContainText('/a?tag=one&tag=two');await expect(page.getByTestId('response-body')).toContainText('Bearer qa-token');await expect(page.getByTestId('response-body')).toContainText('one, two');await page.locator('.response-tools').getByRole('button',{name:/断言/}).click();await expect(page.getByText('qa assertion',{exact:true})).toBeVisible();await expect(page.getByText('通过',{exact:true})).toHaveCount(2);await page.locator('.response-tools').getByRole('button',{name:'日志',exact:true}).click();await expect(page.locator('.logs')).toContainText('before-kept');await expect(page.locator('.logs')).toContainText('after-kept');});
 
 test('each request keeps its own response when switching tabs',async({page})=>{await setup(page);await side(page,'A').last().click();await send(page,'/response-a');await side(page,'B').last().click();await expect(page.getByTestId('response-body')).toHaveCount(0);await send(page,'/response-b');await expect(page.getByTestId('response-body')).toContainText('/response-b');await side(page,'A').last().click();await expect(page.getByTestId('response-body')).toContainText('/response-a');await expect(page.getByTestId('response-body')).not.toContainText('/response-b');});
 
@@ -31,7 +31,7 @@ test('all request body modes execute and persist after revisiting editors',async
 for(const mode of ['urlencoded','formdata']){await page.getByLabel('请求体类型').selectOption(mode);await row(page,'qa-key','qa-value');await send(page,'/body-'+mode);await expect(page.getByTestId('response-body')).toContainText('qa-value');}
 await page.getByLabel('类型 1',{exact:true}).selectOption('file');await page.getByLabel('上传文件 1',{exact:true}).setInputFiles({name:'qa.txt',mimeType:'text/plain',buffer:Buffer.from('uploaded multipart')});await expect(page.locator('.file-picker').filter({hasText:'qa.txt'})).toBeVisible();await send(page,'/body-multipart-file');await expect(page.getByTestId('response-body')).toContainText('uploaded multipart');await page.getByLabel('请求体类型').selectOption('file');await page.getByLabel('二进制文件').setInputFiles({name:'qa.bin',mimeType:'application/octet-stream',buffer:Buffer.from('binary qa')});await expect(page.locator('.file-picker')).toContainText('qa.bin');await send(page,'/body-file');await expect(page.getByTestId('response-body')).toContainText('binary qa');await page.getByLabel('请求体类型').selectOption('none');await send(page,'/body-none');await expect(page.getByTestId('response-body')).toContainText('"body": ""');});
 
-test('all authentication modes send correct headers or query and inherit collection auth',async({page})=>{const doc=await setup(page);await nav(page,'认证').click();await page.getByLabel('认证方式').selectOption('bearer');await page.getByLabel('Token',{exact:true}).fill('inherited-qa');await side(page,'A').last().click();await send(page,'/auth-inherit');await expect(page.getByTestId('response-body')).toContainText('••••••••');await nav(page,'认证').click();await page.getByLabel('认证方式').selectOption('basic');await page.getByLabel('用户名',{exact:true}).fill('qa-user');await page.getByLabel('密码',{exact:true}).fill('qa-pass');await send(page,'/auth-basic');await expect(page.getByTestId('response-body')).toContainText('••••••••');await page.getByLabel('认证方式').selectOption('apikey');await page.getByLabel('参数名',{exact:true}).fill('qa-key');await page.getByLabel('参数值',{exact:true}).fill('qa-value');await page.getByLabel('添加位置',{exact:true}).selectOption('query');await send(page,'/auth-key');await expect(page.getByTestId('response-body')).toContainText('qa-key=');await page.getByLabel('认证方式').selectOption('noauth');await send(page,'/auth-none');await expect(page.getByTestId('response-body')).not.toContainText('authorization');await side(page,doc.data.info.name).click();await expect(page.getByText('未保存',{exact:true})).toHaveCount(0);});
+test('all authentication modes send correct headers or query and inherit collection auth',async({page})=>{const doc=await setup(page);await nav(page,'认证').click();await page.getByLabel('认证方式').selectOption('bearer');await page.getByLabel('Token',{exact:true}).fill('inherited-qa');await side(page,'A').last().click();await send(page,'/auth-inherit');await expect(page.getByTestId('response-body')).toContainText('Bearer inherited-qa');await nav(page,'认证').click();await page.getByLabel('认证方式').selectOption('basic');await page.getByLabel('用户名',{exact:true}).fill('qa-user');await page.getByLabel('密码',{exact:true}).fill('qa-pass');await send(page,'/auth-basic');await expect(page.getByTestId('response-body')).toContainText('Basic '+Buffer.from('qa-user:qa-pass').toString('base64'));await page.getByLabel('认证方式').selectOption('apikey');await page.getByLabel('参数名',{exact:true}).fill('qa-key');await page.getByLabel('参数值',{exact:true}).fill('qa-value');await page.getByLabel('添加位置',{exact:true}).selectOption('query');await send(page,'/auth-key');await expect(page.getByTestId('response-body')).toContainText('qa-key=qa-value');await page.getByLabel('认证方式').selectOption('noauth');await send(page,'/auth-none');await expect(page.getByTestId('response-body')).not.toContainText('authorization');await side(page,doc.data.info.name).click();await expect(page.getByText('未保存',{exact:true})).toHaveCount(0);});
 
 test('folder copy move delete removes descendant tabs without breaking sibling edits',async({page})=>{const doc=await setup(page);await side(page,'A').last().click();await page.getByLabel('URL',{exact:true}).fill(echo+'/keep-through-tree');await side(page,'内层').last().click();await actions(page,'复制请求或文件夹');await expect(side(page,'内层 副本').last()).toBeVisible();await side(page,'B').last().click();await actions(page,'移动或排序');await page.getByLabel('目标文件夹',{exact:true}).selectOption({label:'外层 / 内层'});await page.getByRole('button',{name:'确认移动',exact:true}).click();await side(page,'外层').last().click();await actions(page,'删除');await page.getByRole('dialog',{name:'确认操作'}).getByRole('button',{name:'确认',exact:true}).click();await expect(page.getByRole('button',{name:'关闭 A',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'关闭 B',exact:true})).toHaveCount(0);await side(page,doc.data.info.name).click();await expect(page.getByLabel('名称',{exact:true})).toHaveValue(doc.data.info.name);await expect(page.getByRole('alert')).toHaveCount(0);});
 
@@ -84,7 +84,7 @@ test('URL variables stay colored while editing scrolling and switching themes',a
 test('JSON responses have typed syntax colors while raw search and non-JSON remain intact',async({page})=>{
   await setup(page);await side(page,'A').last().click();
   let body=JSON.stringify({message:'你好 "JSON" <script>',count:42,enabled:true,missing:null,nested:{items:[false,1.5]}});
-  await page.route('**/api/api_run_result',async route=>{const response=await route.fetch(),result=await response.json();for(const item of result.responses||[])item.body=body;await route.fulfill({response,json:result});});
+  await page.route('**/api/api_run_live_result',async route=>{const response=await route.fetch(),result=await response.json();for(const item of result.responses||[])item.body=body;await route.fulfill({response,json:result});});
   await send(page,'/syntax-colors');
   const output=page.getByTestId('response-body');
   await expect(output).toHaveText(JSON.stringify(JSON.parse(body),null,2));
@@ -105,8 +105,10 @@ test('JSON responses have typed syntax colors while raw search and non-JSON rema
   await search.fill('');await page.locator('.body-toolbar').getByRole('button',{name:'原始',exact:true}).click();
   await expect(output).toHaveText(body);await expect(output.locator('[class^=tok-]')).toHaveCount(0);
   await page.locator('.body-toolbar').getByRole('button',{name:'格式化',exact:true}).click();
-  body=JSON.stringify({items:Array.from({length:5000},()=>true)});await send(page,'/many-search-matches');
   await search.fill('true');
+  body=JSON.stringify({items:Array.from({length:5000},()=>true)});await send(page,'/many-search-matches');
+  await expect(output).toContainText('"items"');
+  await expect(search).toHaveValue('true');
   await expect(page.getByText('5000 处',{exact:true})).toBeVisible();
   await expect(output.locator('.cm-response-current-match')).toHaveText('true');
   expect(await output.locator('.cm-response-match').count()).toBeLessThan(500);
@@ -117,7 +119,7 @@ test('JSON responses have typed syntax colors while raw search and non-JSON rema
 test('response toolbar stays fixed while long bodies scroll in both themes and narrow panels',async({page})=>{
   await setup(page);await side(page,'A').last().click();
   const body=JSON.stringify({items:Array.from({length:200},(_,index)=>({index,name:'长响应第 '+index+' 行'}))});
-  await page.route('**/api/api_run_result',async route=>{const response=await route.fetch(),result=await response.json();for(const item of result.responses||[])item.body=body;await route.fulfill({response,json:result});});
+  await page.route('**/api/api_run_live_result',async route=>{const response=await route.fetch(),result=await response.json();for(const item of result.responses||[])item.body=body;await route.fulfill({response,json:result});});
   await send(page,'/long-response');
   const output=page.getByTestId('response-body'),toolbar=page.locator('.body-toolbar');
   for(const width of [1440,620]){
@@ -168,6 +170,34 @@ test('workspace refresh removes externally deleted clean request tabs while pres
  await expect(page.getByRole('button',{name:'关闭 A',exact:true})).toHaveCount(0);await nav(page,'概览').click();await expect(page.getByLabel('名称',{exact:true})).toHaveValue(doc.data.info.name);
  await side(page,'B').last().click();await page.getByLabel('URL',{exact:true}).fill(echo+'/keep-deleted-draft');const fresh=await api(page,'api_document_get',{kind:'collection',id:doc.id});await api(page,'api_item_edit',{collectionId:doc.id,revision:fresh.revision,operation:'delete',itemId:fresh.data.item[1].id});await page.getByLabel('刷新工作区').click();
  await expect(page.getByLabel('URL',{exact:true})).toHaveValue(echo+'/keep-deleted-draft');await expect(page.getByText('未保存',{exact:true})).toBeVisible();
+});
+
+test('a delayed start cannot attach the live result to a reopened request tab',async({page})=>{
+  await setup(page);
+  await side(page,'A').last().click();
+  let release!:()=>void,started!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve),ready=new Promise<void>(resolve=>started=resolve);
+  let polls=0;
+  page.on('request',r=>{if(r.url().endsWith('/api/api_run_live_result'))polls++;});
+  await page.route('**/api/api_run_start',async route=>{
+    const response=await route.fetch();
+    started();
+    await gate;
+    await route.fulfill({response});
+  });
+  const send=page.getByRole('button',{name:'发送',exact:true});
+  await send.click();
+  await ready;
+  try {
+    await page.getByRole('button',{name:'关闭 A',exact:true}).click();
+    await side(page,'A').last().click();
+    await side(page,'B').click();
+  } finally {release();}
+  await expect(send).toBeEnabled();
+  await expect(page.getByLabel('URL',{exact:true})).toHaveValue(echo+'/b');
+  await side(page,'A').last().click();
+  await expect(page.getByTestId('response-body')).toHaveCount(0);
+  expect(polls).toBe(0);
 });
 
 test('request draft and live response survive pane expansion and popups',async({page})=>{

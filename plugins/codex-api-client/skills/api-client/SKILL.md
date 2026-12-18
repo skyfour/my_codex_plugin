@@ -20,9 +20,10 @@ description: 在本地 API Client 中管理 HTTP 请求、Postman 集合和环�
 - HTTP/GraphQL 使用官方运行时，支持高级鉴权、OAuth2 PKCE/客户端凭据/刷新、请求网络覆盖；OAuth操作只对App可见。默认严格Postman变量优先级；文件夹变量需集合扩展模式。
 - `pm.execution.runRequest(id,{variables})` 在工作区查找保存请求，优先当前集合，外部重复ID拒绝。深度最多4、每次运行总调用20，继承变量/脚本/认证并受整次期限和取消约束；不支持Vault/云包。
 - SSE、WebSocket/Socket.IO、gRPC、MQTT、远程MCP通过 `api_protocol_connect/action/events/disconnect` 交互调试。仅显式连接；不执行HTTP Runner、pm.*或逐消息断言。MCP禁止stdio，gRPC须显式提供proto依赖或选择reflection。事件有界脱敏，关闭所属标签或服务时清理资源。
-- 响应HTML/Visualizer是无脚本、无导航、无外网的静态隔离预览；SVG下载，PDF可下载后本地打开。Cookie值只在App专用域编辑界面显示，不索取或输出到模型结果。
+- 响应 HTML/Visualizer 使用无脚本、无导航、无外网的静态隔离预览。SVG 可下载，PDF 可下载后在本地打开。
+- Cookie 管理器只在 App 的域编辑界面显示所选域的值。接口在正文里回显的 Cookie 也会出现在即时响应、复制内容和保存的文件中。不要向用户索取 Cookie 值，也不要在模型结果中输出它。
 - 完整密码加密备份/恢复通过App-only工具和界面操作；不要从模型调用这些工具或索取备份密码。默认合并新增副本，冲突默认保留本机，替换前生成快照；有活动运行/协议/OAuth时先停止，恢复本身不执行请求。普通导出仍排除凭据，脚本硬编码秘密需用户自行检查。
-- 导出排除敏感值。不要在脚本文本或请求 URL 中硬编码凭据；敏感变量只保存在本机 Keychain，返回的日志和响应会隐藏已标记的敏感值。
+- 不要在脚本文本或请求 URL 中硬编码凭据。敏感变量保存在本机 Keychain。模型使用 `api_run_result` 读取隐藏已知敏感值的结果，不传 `previewKey`，不调用 App 专用的 `api_run_live_result`。调试台即时正文、复制和保存响应可能包含原始凭据，历史和导出报告使用脱敏副本。
 
 参考请求脚本：
 

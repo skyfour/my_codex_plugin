@@ -15,7 +15,8 @@ import { mkdir, writeFile, readdir, realpath, open, lstat } from 'node:fs/promis
 import { executeCollection } from './execution.mjs';
 import { normalizeCollection, findItem, moveItem, duplicateItem, selectCollection } from './collections.mjs';
 import { importDocument, exportCurl, parseData, warningsFor } from './formats.mjs';
-import { isSecret, redact, transformSecrets } from './secrets.mjs';
+import { isSecret, transformSecrets } from './secrets.mjs';
+import { LiveResponses, sanitizeRun } from './run-results.mjs';
 import {WORKSPACE_FORMAT,TRANSFER_LIMIT,workspacePreview,portableData,sanitizedPortableData,portableSettings,uniqueName,parseWorkspace} from './workspace-transfer.mjs';
 
 export const DEFAULT_SETTINGS = { requestTimeout:30000, scriptTimeout:5000, runTimeout:120000, strictSSL:true, followRedirects:true, delay:0 };
@@ -27,6 +28,7 @@ const json = v => JSON.stringify(v);
 export class ApiService {
   constructor(store,{oauth}={}) { this.protocols=new ProtocolSessions({...webAdapters,grpc:grpcAdapter,mqtt:mqttAdapter,mcp:mcpAdapter}); this.oauth=new OAuthSessions(store,oauth); this.store=store; this.active=new Map(); this.backups=new BackupTransfer(new BackupService(store));
     this.starting=0;this.pendingStarts=new Set();
+    this.liveResponses=new LiveResponses();
     for(const name of ['start','protocolConnect','oauthStart','oauthRefresh']){
       const operation=this[name].bind(this);
       this[name]=async(...args)=>{if(this.restoring||this.closed)throw Error('WORKSPACE_BUSY');this.starting++;const pending=operation(...args);this.pendingStarts.add(pending);try{return await pending;}finally{this.starting--;this.pendingStarts.delete(pending);}};
@@ -122,7 +124,12 @@ export class ApiService {
     const session=this.backups.sessions.get(args.transferId);
     if(!session?.previewId)return this.backups.finish(args);
     if(this.restoring||this.starting||this.active.size||[...this.protocols.sessions.values()].some(s=>s.cleanupPending||!['closed','failed'].includes(s.state))||[...this.oauth.sessions.values()].some(s=>s.status==='pending'||s.exchanging))throw Error('WORKSPACE_BUSY: 请先停止运行、协议连接和 OAuth 授权，再恢复');
-    this.restoring=true;try{return await this.backups.finish(args);}finally{this.restoring=false;}
+    this.restoring=true;
+    try {
+      const result=await this.backups.finish(args);
+      this.liveResponses.clear();
+      return result;
+    } finally {this.restoring=false;}
   }
   backupCancel(args){return this.backups.cancel(args);}
   async state() {
@@ -230,19 +237,19 @@ export class ApiService {
     name=basename(name);const path=join(directory,randomUUID()+'-'+name.replace(/[^\p{L}\p{N}._-]/gu,'_'));
     await writeFile(path,bytes,{mode:0o600});return {path,name,size:bytes.length};
   }
-  async graphqlIntrospect({collectionId,itemId,environmentId}) {
-    return this.start({collectionId,itemId,environmentId},true);
+  async graphqlIntrospect({collectionId,itemId,environmentId,previewKey}) {
+    return this.start({collectionId,itemId,environmentId,previewKey},true);
   }
-  async runDraft({item,environmentId,introspect=false}) {
+  async runDraft({item,environmentId,introspect=false,previewKey}) {
     if(!item||typeof item!=='object'||Array.isArray(item)||item.item!==undefined||!item.request||typeof item.request!=='object'||Array.isArray(item.request)){
       throw new Error('INVALID_DOCUMENT: 临时运行仅支持单个请求');
     }
     if(Buffer.byteLength(json(item),'utf8')>TRANSFER_LIMIT)throw new Error('RUN_LIMIT: 临时请求超过 20 MB');
     const collection=markCredentials(normalizeCollection({info:{name:'临时请求'},item:[item]}));
     validateDocument('collection',collection);
-    return this.start({itemId:collection.item[0].id,environmentId},introspect,collection);
+    return this.start({itemId:collection.item[0].id,environmentId,previewKey},introspect,collection);
   }
-  async start({collectionId,itemId,environmentId,data=[],dataText,dataFormat='json',options={}},introspect=false,draftCollection) {
+  async start({collectionId,itemId,environmentId,data=[],dataText,dataFormat='json',options={},previewKey},introspect=false,draftCollection) {
     const settingsDoc=await this.store.get('settings','default',{reveal:true});
     const settings=settingsDoc?.data||{};
     options={...DEFAULT_SETTINGS,...settings,...options};validateOptions(options);
@@ -282,14 +289,14 @@ export class ApiService {
     const run={id:randomUUID(),status:'running',name:collection.info.name,collectionId,itemId,environmentId,createdAt:new Date().toISOString(),responses:[],assertions:[],logs:[],errors:[],variableChanges:[]};
     const controller=new AbortController();this.store.saveRun(run);
     const cancellationPoll=setInterval(()=>{if(this.store.isCancelled(run.id))controller.abort();},200);
+    let completedRequests=0;
     const completion=executeCollection(input,{signal:controller.signal,onEvent:event=>{
       if(event.type==='secrets'){secretValues.push(...event.value);return;}
-      const key={response:'responses',assertion:'assertions',log:'logs',error:'errors'}[event.type];
-      if(key)run[key].push(sanitize(event.value,secretValues));
       if(event.type==='progress')run.progress=event.value;
+      if(event.type!=='response')return;
       // A response can introduce a secret before its post-response script assigns it.
       // Persist only progress until all script variable changes have been collected.
-      this.store.saveRun({...run,responses:[],assertions:[],logs:[],errors:[],progress:{completedRequests:run.responses.length}});
+      this.store.saveRun({...run,progress:{completedRequests:++completedRequests}});
     }}).then(async result=>{
       // Final worker output owns execution errors; retain only newly produced persistence errors below.
       run.errors=[];
@@ -309,8 +316,13 @@ export class ApiService {
       Object.assign(run,result,{errors:[...result.errors,...persistenceErrors],completedAt:new Date().toISOString()});
       delete run.environment;delete run.globals;delete run.collectionVariables;delete run.cookies;
       if(persistenceErrors.length&&run.status==='completed')run.status='failed';
-      this.store.saveRun(sanitize(run,secretValues));this.active.delete(run.id);
-    }).catch(error=>{run.status='failed';run.errors.push({message:error.message});this.store.saveRun(sanitize(run,secretValues));this.active.delete(run.id);}).finally(()=>clearInterval(cancellationPoll));
+      const history=sanitizeRun(run,secretValues);
+      this.store.saveRun(history);
+      if(previewKey)this.liveResponses.retain(previewKey,run,history);
+    }).catch(error=>{
+      run.status='failed';run.errors.push({message:error.message});
+      this.store.saveRun(sanitizeRun(run,secretValues));
+    }).finally(()=>{this.active.delete(run.id);clearInterval(cancellationPoll);});
     this.active.set(run.id,{controller,completion});return {runId:run.id,status:'running'};
   }
   async persistScope(kind,id,original,values,run,secretValues) {
@@ -342,6 +354,10 @@ export class ApiService {
     if(!includeBodies)run.responses=run.responses.map(({body,bodyBase64,...r})=>r);
     return run;
   }
+  async liveResult({runId,previewKey}) {
+    const run=await this.result({runId,includeBodies:true});
+    return this.liveResponses.apply(previewKey,run);
+  }
   async cancel({runId}) {
     const own=this.active.get(runId);
     const run=this.store.getRun(runId);if(!run)throw new Error('NOT_FOUND');
@@ -350,30 +366,7 @@ export class ApiService {
     if(own){own.controller.abort();await own.completion;}
     return this.result({runId});
   }
-  async close() { this.closed=true; await Promise.allSettled([...this.pendingStarts]); await this.protocols.close(); await this.oauth.close(); this.backups.close(); for(const {controller}of this.active.values())controller.abort();await Promise.allSettled([...this.active.values()].map(a=>a.completion)); }
-}
-function sanitize(value,secrets) {
-  const encoded=[];
-  const credentials=v=>{
-    if(Array.isArray(v))return v.map(credentials);
-    if(!v||typeof v!=='object')return v;
-    const copy=Object.fromEntries(Object.entries(v).map(([k,x])=>[k,credentials(x)]));
-    if(/^(authorization|proxy-authorization|cookie|set-cookie)$/i.test(String(v.key||''))&&typeof v.value==='string') {
-      encoded.push(v.value);
-      if(/^(Basic|Bearer) /i.test(v.value))encoded.push(v.value.slice(v.value.indexOf(' ')+1));
-      copy.value='••••••••';
-    }
-    for(const k of Object.keys(copy))if(/^(authorization|proxy-authorization|cookie|set-cookie)$/i.test(k)&&typeof v[k]==='string'){encoded.push(v[k]);copy[k]='••••••••';}
-    return copy;
-  };
-  const protectedValue=credentials(value);
-  secrets=[...secrets,...encoded];
-  const clean=redact(protectedValue,secrets);
-  const fix=r=>{
-    if(r.bodyBase64){let text=Buffer.from(r.bodyBase64,'base64').toString('latin1');for(const s of secrets.filter(Boolean))text=text.split(Buffer.from(String(s)).toString('latin1')).join('[REDACTED]');r.bodyBase64=Buffer.from(text,'latin1').toString('base64');}
-  };
-  if(clean.responses)clean.responses.forEach(fix);else fix(clean);
-  return clean;
+  async close() { this.closed=true; await Promise.allSettled([...this.pendingStarts]); await this.protocols.close(); await this.oauth.close(); this.backups.close(); for(const {controller}of this.active.values())controller.abort();await Promise.allSettled([...this.active.values()].map(a=>a.completion));this.liveResponses.clear(); }
 }
 export {validateOptions} from './auth.mjs';
 
