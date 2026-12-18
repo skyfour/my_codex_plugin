@@ -35,6 +35,18 @@ const rawUrl=(r:any):string=>typeof r.url==='string'?r.url:r.url?.raw||`${r.url?
 const nodeOf=(tab:Tab|undefined):any=>!tab?null:tab.itemId?findItem(tab.doc.data,tab.itemId)?.item:tab.doc.data;
 const titleOf=(tab:Tab)=>nodeOf(tab)?.name||nodeOf(tab)?.info?.name||(tab.doc.kind==='globals'?'全局变量':'未命名');
 
+const historyRun=(runId:string)=>call('api_run_result',{runId,includeBodies:true});
+const pendingRun=(id:string,previewKey:string)=>({id,previewKey,live:true,status:'running',responses:[],assertions:[],logs:[],errors:[]});
+async function pollRun(runId:string,previewKey?:string){
+  if(!previewKey)return historyRun(runId);
+  const run=await call('api_run_live_result',{runId,previewKey});
+  return {...run,live:true,previewKey:run.status==='running'?previewKey:undefined};
+}
+async function exportReport(runId:string){
+  // Only the stored copy is shareable, even while the tab shows the original.
+  await download('run-report.json',stringify(await historyRun(runId)));
+}
+
 async function copyResponseText(text:string){
   try {
     if(navigator.clipboard?.writeText){
@@ -97,6 +109,9 @@ function App(){
   const tab=tabs.find(t=>t.key===active),node=nodeOf(tab),request=node?.request;
   const result=results[active]||null;
   const setResult=(value:any,key=active)=>setResults(all=>({...all,[key]:value}));
+  const updateRun=(key:string,id:string,previewKey:string|undefined,value:any)=>setResults(all=>
+    all[key]?.id===id&&all[key].previewKey===previewKey?{...all,[key]:value}:all
+  );
   const structureBusy=useRef<TreeChange|null>(null),[changingStructure,setChangingStructure]=useState(false);
   const draggedRequest=useRef<{collectionId:string,itemId:string}|null>(null);
   const [dropIndicator,setDropIndicator]=useState<{key:string,position:DropPosition}|null>(null);
@@ -153,11 +168,33 @@ function App(){
   useEffect(()=>{if(ready&&environment&&!state.environments.some(e=>e.id===environment))setEnvironment('');},[ready,state.environments,environment]);
   useEffect(()=>{const before=(e:BeforeUnloadEvent)=>{if(latest.current.tabs.some(t=>t.dirty)){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',before);return()=>window.removeEventListener('beforeunload',before);},[]);
   useEffect(()=>{const key=(e:KeyboardEvent)=>{if((e.metaKey||e.ctrlKey)&&e.key==='s'){e.preventDefault();if(paneView!=='response'&&!structureBusy.current&&!document.querySelector(blockingDialog))safe(requestSave);}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);});
-  const runningIds=Object.entries(results).filter(([,r])=>r.status==='running').map(([key,r])=>[key,r.id]);
+  useEffect(()=>{
+    const openKeys=new Set(tabs.map(t=>t.key));
+    setResults(all=>{
+      const closed=Object.keys(all).filter(key=>!openKeys.has(key));
+      if(!closed.length)return all;
+      const next={...all};
+      for(const key of closed)delete next[key];
+      return next;
+    });
+  },[tabs]);
+  const runningIds=Object.entries(results).filter(([,r])=>r.status==='running'&&!r.introspecting).map(([key,r])=>[key,r.id,r.previewKey]);
   useEffect(()=>{
     if(!runningIds.length)return;
     let alive=true,polling=false;
-    const poll=async()=>{if(polling)return;polling=true;try{await Promise.all(runningIds.map(async([key,id])=>{try{const r=await call('api_run_result',{runId:id,includeBodies:true});if(alive){if(r.status!=='running')await refresh().catch(()=>{});if(alive)setResults(all=>all[key]?.id===id?{...all,[key]:r}:all);}}catch(e){if(alive)setError(String(e));}}));}finally{polling=false;}};
+    const poll=async()=>{
+      if(polling)return;
+      polling=true;
+      try {
+        await Promise.all(runningIds.map(async([key,id,previewKey])=>{
+          try {
+            const r=await pollRun(id,previewKey);
+            if(alive&&r.status!=='running')await refresh().catch(()=>{});
+            if(alive)updateRun(key,id,previewKey,r);
+          } catch(e){if(alive)setError(String(e));}
+        }));
+      } finally {polling=false;}
+    };
     const timer=setInterval(poll,500);poll();return()=>{alive=false;clearInterval(timer);};
   },[JSON.stringify(runningIds)]);
 
@@ -298,17 +335,17 @@ function App(){
     if(structureBusy.current||!target||target.doc.kind!=='collection'||startLock.current||results[target.key]?.status==='running')return;
     startLock.current=true;setBusy(true);try{
       let r;
-      const environmentId=environment||undefined;
+      const environmentId=environment||undefined,previewKey=uid();
       if(target.temporary){
-        r=await call('api_run_draft',{item:nodeOf(target),environmentId});
+        r=await call('api_run_draft',{item:nodeOf(target),environmentId,previewKey});
       }else{
         const saved=await save(target);if(!saved)return;
-        const args:any={collectionId:saved.id,environmentId,itemId:target.itemId};
+        const args:any={collectionId:saved.id,environmentId,itemId:target.itemId,previewKey};
         if(collectionRun)Object.assign(args,{options:runOptions,dataText,dataFormat});
         r=await call('api_run_start',args);
         if(latest.current.tab?.key!==target.key)open(saved,target.itemId);
       }
-      setResult({id:r.runId,status:'running',responses:[],assertions:[],logs:[],errors:[]},target.key);
+      setResult(pendingRun(r.runId,previewKey),target.key);
       setResponseIndex(0);setResponseTab('正文');setModal('');
     }finally{startLock.current=false;setBusy(false);}
   }
@@ -318,23 +355,31 @@ function App(){
     const environmentId=environment||undefined;
     const saved=current.temporary?current.doc:await save(current);
     if(!saved)throw Error('保存请求失败');
+    const previewKey=uid();
     const {runId}=current.temporary
-      ?await call('api_run_draft',{item:nodeOf(current),environmentId,introspect:true})
-      :await call('api_graphql_introspect',{collectionId:saved.id,itemId:current.itemId,environmentId});
+      ?await call('api_run_draft',{item:nodeOf(current),environmentId,introspect:true,previewKey})
+      :await call('api_graphql_introspect',{collectionId:saved.id,itemId:current.itemId,environmentId,previewKey});
     const deadline=Date.now()+125000;
-    while(Date.now()<deadline){
-      const result=await call('api_run_result',{runId,includeBodies:true});
-      const key=current.temporary?latest.current.tabs.find(t=>t.itemId===current.itemId)?.key:current.key;
-      if(key)setResult(result,key);
-      if(result.status!=='running'){
-        await refresh();
-        if(result.status!=='completed')throw Error(result.errors?.map((e:any)=>e.message).join('；')||'Schema 查询失败');
-        const response=result.responses?.at(-1);if(!response||response.code>=400)throw Error('Schema HTTP 请求失败：'+(response?.code||'无响应'));
-        return JSON.parse(response.body);
+    const pending=pendingRun(runId,previewKey);
+    if(latest.current.tabs.some(t=>t.key===current.key))setResult({...pending,introspecting:true},current.key);
+    try {
+      while(Date.now()<deadline){
+        const result=await pollRun(runId,previewKey);
+        if(result.status!=='running'){
+          updateRun(current.key,runId,previewKey,result);
+          await refresh();
+          if(result.status!=='completed')throw Error(result.errors?.map((e:any)=>e.message).join('；')||'Schema 查询失败');
+          const response=result.responses?.at(-1);if(!response||response.code>=400)throw Error('Schema HTTP 请求失败：'+(response?.code||'无响应'));
+          return JSON.parse(response.body);
+        }
+        await new Promise(r=>setTimeout(r,300));
       }
-      await new Promise(r=>setTimeout(r,300));
+      await call('api_run_cancel',{runId});throw Error('Schema 查询超时');
+    } catch(error) {
+      // Resume normal polling if the dedicated schema poll was interrupted.
+      updateRun(current.key,runId,previewKey,pending);
+      throw error;
     }
-    await call('api_run_cancel',{runId});throw Error('Schema 查询超时');
   }
   async function upload(file:File){const data=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<data.length;i+=8192)binary+=String.fromCharCode(...data.subarray(i,i+8192));const r=await call('api_file_upload',{name:file.name,base64:btoa(binary)});return r.path as string;}
   async function exportCurrent(format='postman',target=tab){if(!target)return;await save(target);const r=await call('api_export',{kind:target.doc.kind,id:target.doc.id,format,itemId:target.itemId});await download(r.name,r.text||stringify(r.data));if(r.warnings?.length)setNotice(r.warnings.join("；"));}
@@ -485,7 +530,7 @@ function App(){
       <aside className="sidebar" hidden={!sidebarOpen} inert={!!popup}><div className="workspace-title"><span>我的工作区</span><button aria-label="刷新工作区" onClick={()=>safe(refresh)}>↻</button></div><div className="side-nav">{[['collections','集合'],['history','历史']].map(([key,label])=><button key={key} className={section===key?'active':''} onClick={()=>setSection(key)}>{label}</button>)}</div>
       <div className="side-tools">{section==='collections'?<><button onClick={()=>safe(newCollection)}>＋ 新建集合</button><button onClick={()=>{setImportWarnings([]);setImportFiles({});setModal('import');}}>导入</button><button onClick={()=>setModal('export-workspace')}>导出全部</button><button onClick={()=>setModal('backup')}>完整备份与恢复</button></>:<span className="muted">最近 100 次运行</span>}</div>
       <div className="collection-search"><input ref={collectionSearchInput} aria-label="搜索集合和请求" placeholder="搜索名称、URL…" value={collectionSearch} onChange={e=>setCollectionSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setCollectionSearch('');e.currentTarget.blur();}}}/>{collectionSearch&&<button aria-label="清空集合搜索" onClick={()=>{setCollectionSearch('');collectionSearchInput.current?.focus();}}>×</button>}</div><div className="side-scroll">{section==='collections'&&<>{!state.collections.length&&<div className="side-empty">创建一个集合，<br/>开始整理你的 API。</div>}{state.collections.filter(doc=>matchesTree(doc.data)).map(doc=><div className="collection" key={doc.id}><div {...treeDropProps(doc)} onContextMenu={e=>rowMenu(e,doc)} className={'collection-head '+(active===`collection:${doc.id}:root`?'selected':'')}><button className="tree-toggle" aria-label={(collapsed[doc.id]?'展开 ':'收起 ')+doc.data.info.name} aria-expanded={!collapsed[doc.id]} onClick={()=>toggle(doc.id)}><TreeIcon name={collapsed[doc.id]?'right':'down'}/></button><TreeIcon name="collection"/><button className="tree-name" onClick={()=>{toggle(doc.id);open(doc);}}>{doc.data.info.name}</button><small>{countRequests(doc.data)}</small>{menuButton(doc)}</div>{(treeQuery||!collapsed[doc.id])&&renderTree(doc,doc.data.item,0,doc.data.info.name.toLocaleLowerCase().includes(treeQuery))}</div>)}</>}
-      {section==='collections'&&treeQuery&&!state.collections.some(doc=>matchesTree(doc.data))&&<div className="side-empty">没有匹配的集合或请求</div>}{section==='history'&&state.history.filter(h=>!treeQuery||h.name.toLocaleLowerCase().includes(treeQuery)).map(h=><button className="history-row" key={h.id} onClick={()=>safe(async()=>{const value=await call('api_run_result',{runId:h.id,includeBodies:true});setResponseIndex(0);const doc=state.collections.find(c=>c.id===value.collectionId);if(doc){const itemId=value.itemId&&findItem(doc.data,value.itemId)?value.itemId:undefined;setResult(value,`collection:${doc.id}:${itemId||'root'}`);open(doc,itemId);}else{setHistoryResult(value);setModal('history');}})}><span className={'run-dot '+h.status}/><span><b>{h.name}</b><small>{new Date(h.createdAt).toLocaleString('zh-CN')} · {h.responses} 个响应</small></span><small>{h.failed?'失败 '+h.failed:h.status==='running'?'运行中':'查看'}</small></button>)}
+      {section==='collections'&&treeQuery&&!state.collections.some(doc=>matchesTree(doc.data))&&<div className="side-empty">没有匹配的集合或请求</div>}{section==='history'&&state.history.filter(h=>!treeQuery||h.name.toLocaleLowerCase().includes(treeQuery)).map(h=><button className="history-row" key={h.id} onClick={()=>safe(async()=>{const value=await historyRun(h.id);setResponseIndex(0);const doc=state.collections.find(c=>c.id===value.collectionId);if(doc){const itemId=value.itemId&&findItem(doc.data,value.itemId)?value.itemId:undefined;setResult(value,`collection:${doc.id}:${itemId||'root'}`);open(doc,itemId);}else{setHistoryResult(value);setModal('history');}})}><span className={'run-dot '+h.status}/><span><b>{h.name}</b><small>{new Date(h.createdAt).toLocaleString('zh-CN')} · {h.responses} 个响应</small></span><small>{h.failed?'失败 '+h.failed:h.status==='running'?'运行中':'查看'}</small></button>)}
       </div><footer className="sidebar-footer"><i/>数据保存在本机<span>v0.3</span></footer></aside>
       <div className="vertical-handle" hidden={!sidebarOpen} inert={!!popup} role="separator" aria-label="调整侧栏宽度" onPointerDown={e=>resize(e,'sidebar')}/>
       <main className="main"><div className="request-tabs" inert={!!popup}>{tabs.map(t=><div key={t.key} className={'request-tab '+(t.key===active?'active':'')}><button onClick={()=>{activateTab(t);}}><span className="tab-method">{nodeOf(t)?.request?.method||'◈'}</span>{titleOf(t)}{t.dirty&&<span className="dirty-dot"/>}</button><button aria-label={'关闭 '+titleOf(t)} onClick={()=>{const close=()=>{setTabs(all=>all.filter(v=>v.key!==t.key));if(active===t.key){const next=tabs.find(v=>v.key!==t.key);activateTab(next);}};t.dirty?ask(t.temporary?'关闭后将丢弃此未保存的请求。':'此集合或环境有未保存修改。关闭最后一个相关标签会丢失修改；其他相关标签仍会保留草稿。',close):close();}}>×</button></div>)}<button className="add-tab" aria-label="新建请求标签" onClick={()=>safe(()=>newItem())}>＋</button></div>
@@ -513,10 +558,10 @@ function App(){
           {editorTab==='脚本'&&<><div className="script-toolbar"><div className="segmented"><button className={scriptStage==='prerequest'?'active':''} onClick={()=>{setScriptStage('prerequest');scriptViews.current.set(active,'prerequest');}}>请求前</button><button className={scriptStage==='test'?'active':''} onClick={()=>{setScriptStage('test');scriptViews.current.set(active,'test');}}>响应后</button></div><button className="text-button" onClick={()=>edit(n=>setScript(n,scriptStage,scriptStage==='test'?'pm.test("状态为 200", () => {\n  pm.response.to.have.status(200);\n});':'// 在请求前设置变量或生成签名\npm.variables.set("timestamp", Date.now());'))}>插入示例</button></div><CodeEditor testId="script-editor" value={getScript(node,scriptStage)} onChange={value=>edit(n=>setScript(n,scriptStage,value))} theme={theme}/><p className="panel-caption">{scriptStage==='prerequest'?'请求前':'响应后'}按集合 → 外层文件夹 → 内层文件夹 → 请求执行。支持 pm.* 脚本和断言。</p></>}
         </div></section>
         {showResponse&&<><div className="horizontal-handle" hidden={!!paneView} role="separator" aria-label="调整请求与响应高度" onPointerDown={e=>resize(e,'split')}/>
-        <section {...paneProps('response')}><div className="response-heading"><b>响应</b>{result&&<button className="text-button" onClick={()=>safe(()=>download('run-report.json',stringify(result)))}>导出报告</button>}{selectedResponse&&<><span className={'status-code '+(selectedResponse.code>=400?'bad':'')}>{selectedResponse.code} {selectedResponse.status}</span><span>{Math.round(selectedResponse.time)} ms</span><span>{Math.round((selectedResponse.size?.body||0)/1024*10)/10} KB</span></>}{running&&<><span className="spinner"/><span>请求执行中</span><button className="text-button" onClick={()=>safe(()=>call('api_run_cancel',{runId:result.id}))}>取消</button></>}{result&&result.status!=='running'&&<small>{({completed:'运行完成',cancelled:'已取消',failed:'运行失败'} as any)[result.status]}</small>}{paneControls('response')}</div>
+        <section {...paneProps('response')}><div className="response-heading"><b>响应</b>{result&&<button className="text-button" title="报告隐藏已知敏感值" onClick={()=>safe(()=>exportReport(result.id))}>导出报告</button>}{selectedResponse&&<><span className={'status-code '+(selectedResponse.code>=400?'bad':'')}>{selectedResponse.code} {selectedResponse.status}</span><span>{Math.round(selectedResponse.time)} ms</span><span>{Math.round((selectedResponse.size?.body||0)/1024*10)/10} KB</span></>}{running&&<><span className="spinner"/><span>请求执行中</span><button className="text-button" onClick={()=>safe(()=>call('api_run_cancel',{runId:result.id}))}>取消</button></>}{result&&result.status!=='running'&&<small>{({completed:'运行完成',cancelled:'已取消',failed:'运行失败'} as any)[result.status]}</small>}{paneControls('response')}</div>
         {result?<><div className="response-tools"><nav>{['正文','响应头','Cookie','断言','日志','变量变化'].map(label=><button key={label} className={responseTab===label?'active':''} onClick={()=>setResponseTab(label)}>{label}{label==='断言'&&<small>{result.assertions.length}</small>}</button>)}</nav>{result.responses.length>1&&<select aria-label="选择响应" value={responseIndex} onChange={e=>setResponseIndex(Number(e.target.value))}>{result.responses.map((r:any,i:number)=><option key={i} value={i}>{i+1}. {r.name} · {r.code}</option>)}</select>}</div>
         {result.errors.length>0&&<div className="run-errors">{result.errors.map((e:any,i:number)=><p key={i}>{e.message}</p>)}</div>}
-        <div className={"response-content"+(responseTab==='正文'?" response-body-content":"")}>{responseTab==='正文'&&<ResponsePreview response={selectedResponse} onCopy={body=>safe(async()=>{
+        <div className={"response-content"+(responseTab==='正文'?" response-body-content":"")}>{responseTab==='正文'&&<ResponsePreview key={(result.live&&!selectedResponse?.bodyRedacted?active:result.id)+':'+responseIndex} response={selectedResponse} onCopy={body=>safe(async()=>{
           setNotice('');
           if(await copyResponseText(body))setNotice('已复制响应');
           else {setManualCopyBody(body);setModal('copy-response');}
@@ -536,10 +581,10 @@ function App(){
         value={manualCopyBody} onFocus={event=>event.currentTarget.select()}/>
     </Modal>}
     {modal==='rename'&&<Modal title="重命名" onClose={()=>setModal('')}><form onSubmit={e=>{e.preventDefault();safe(renameTarget);}}><label>名称<input aria-label="新名称" value={rename} onChange={e=>setRename(e.target.value)} autoFocus/></label><footer><button type="button" onClick={()=>setModal('')}>取消</button><button className="primary" disabled={!rename.trim()||changingStructure}>保存名称</button></footer></form></Modal>}
-    {modal==='backup'&&<WorkspaceBackup context={{selectedEnvironment:environment,ui:{theme,sidebarOpen,responseTab}}} onClose={()=>setModal('')} onRestored={async()=>{await preferenceWrites.current;preferencesHydrated.current=false;await refresh();}}/>}
+    {modal==='backup'&&<WorkspaceBackup context={{selectedEnvironment:environment,ui:{theme,sidebarOpen,responseTab}}} onClose={()=>setModal('')} onRestored={async()=>{setResults({});setHistoryResult(null);await preferenceWrites.current;preferencesHydrated.current=false;await refresh();}}/>}
     {modal==='import' &&<Modal title="导入请求" wide onClose={()=>{if(!transferBusy)setModal('');}}><p className="muted">选择工作区备份，一次导入集合、环境、全局变量及 API 脚本；也兼容 Postman Collection v2.1、环境 JSON、cURL、OpenAPI3/Swagger2 JSON/YAML 和 HAR。</p><textarea aria-label="导入内容" rows={8} disabled={transferBusy||importDone} value={importText} onChange={e=>setImportText(e.target.value)} placeholder="curl 'http://localhost:3000/users'"/><label className="file-picker">或选择导入文件<input aria-label="选择导入文件" type="file" disabled={transferBusy||importDone} accept=".json,.txt,.yaml,.yml,.har" onChange={e=>{const f=e.target.files?.[0];if(f)safe(async()=>{setImportFiles({});if(f.size>20*1024*1024)throw new Error('导入文件不能超过 20 MB');setImportText(await f.text());});}}/></label><label className="file-picker">补充 OpenAPI 本地依赖（不会自动读取磁盘或联网）<input aria-label="OpenAPI 本地依赖文件" type="file" multiple accept=".json,.yaml,.yml" disabled={transferBusy||importDone} onChange={e=>{const files=Array.from(e.target.files||[]);safe(()=>loadImportFiles(files));}}/></label><label className="file-picker">或选择依赖目录（相对路径以所选目录为根）<input aria-label="OpenAPI 依赖目录" type="file" {...({webkitdirectory:'',directory:''} as any)} disabled={transferBusy||importDone} onChange={e=>safe(()=>loadImportFiles(Array.from(e.target.files||[]),true))}/></label>{Object.keys(importFiles).length>0&&<><p>{Object.keys(importFiles).join('、')}</p><button onClick={()=>setImportFiles({})}>清空依赖文件</button></>}<ImportPreview text={importText} localFiles={importFiles}/>{importWarnings.length>0&&<div className="warning">已导入，但这些能力需要调整：{importWarnings.map(w=><p key={w}>{w}</p>)}</div>}<footer><button disabled={transferBusy} onClick={()=>setModal('')}>关闭</button><button className="primary" disabled={!importText.trim()||transferBusy||importDone} onClick={()=>safe(importNow)}>{transferBusy?'导入中…':importDone?'已导入':'确认导入'}</button></footer></Modal>}
     {modal==='runner'&&<Modal title={nodeOf(dialogTarget)?.request?'运行请求':dialogTarget?.itemId?'运行文件夹':'运行集合'} onClose={()=>setModal('')}><p>顺序运行 {titleOf(dialogTarget!)} 中的请求与脚本。</p><div className="form-grid"><label>迭代次数<input type="number" min={1} max={1000} value={runOptions.iterations} onChange={e=>setRunOptions({...runOptions,iterations:Number(e.target.value)})}/></label><label>请求间隔（毫秒）<input type="number" min={0} value={runOptions.delay} onChange={e=>setRunOptions({...runOptions,delay:Number(e.target.value)})}/></label></div><label className="checkbox"><input type="checkbox" checked={runOptions.stopOnFailure} onChange={e=>setRunOptions({...runOptions,stopOnFailure:e.target.checked})}/>断言失败或请求出错时停止</label><label>运行数据<select value={dataFormat} onChange={e=>setDataFormat(e.target.value)}><option value="json">JSON</option><option value="csv">CSV</option></select><textarea aria-label="运行数据" rows={5} value={dataText} placeholder="可选：JSON 对象数组或 CSV" onChange={e=>setDataText(e.target.value)}/></label><label className="file-picker">选择数据文件<input type="file" accept=".csv,.json" onChange={e=>{const f=e.target.files?.[0];if(f){setDataFormat(f.name.endsWith('.csv')?'csv':'json');f.text().then(setDataText);}}}/></label><footer><button onClick={()=>setModal('')}>取消</button><button className="primary" disabled={busy} onClick={()=>safe(()=>start(true,dialogTarget))}>开始运行</button></footer></Modal>}
-    {modal==='history'&&<Modal title="历史运行结果" wide onClose={()=>setModal('')}><pre>{stringify(historyResult)}</pre><footer><button onClick={()=>safe(()=>download('run-report.json',stringify(historyResult)))}>导出报告</button></footer></Modal>}
+    {modal==='history'&&<Modal title="历史运行结果" wide onClose={()=>setModal('')}><pre>{stringify(historyResult)}</pre><footer><button onClick={()=>safe(()=>exportReport(historyResult.id))}>导出报告</button></footer></Modal>}
     {modal==='export-workspace'&&<Modal title="导出工作区备份" onClose={()=>{if(!transferBusy)setModal('');}}><p>一次保存全部 {state.collections.length} 个集合、{state.environments.length} 个环境及全局变量。</p><p className="muted">包含文件夹结构、请求配置和各级请求前／响应后脚本。导出前会保存已有集合和环境的修改；临时请求须先手动保存到集合。</p><p className="muted">已标记的敏感变量仅保留名称。Cookie、运行历史、机器设置和本地附件文件不包含在备份中。</p><footer><button disabled={transferBusy} onClick={()=>setModal('')}>取消</button><button className="primary" disabled={transferBusy} onClick={()=>safe(exportAll)}>{transferBusy?'导出中…':'导出备份'}</button></footer></Modal>}
     {modal==='actions'&&<Modal title="更多操作" onClose={()=>setModal('')}><div className="action-list"><button onClick={()=>safe(()=>exportCurrent())}>导出 Postman 文件</button>{tab?.doc.kind==='collection'&&!tab.itemId&&<button onClick={()=>safe(()=>copyCollection())}>复制集合</button>}{tab?.doc.kind==='environment'&&<button onClick={()=>safe(async()=>{const doc=await save();if(!doc)return;const copied=await call<Doc>('api_document_duplicate',{kind:'environment',id:doc.id});await refresh();setModal('');open(copied);})}>复制环境</button>}{request&&<button onClick={()=>safe(()=>exportCurrent('curl'))}>导出 cURL</button>}{tab?.itemId&&<><button onClick={()=>safe(()=>treeAction('duplicate'))}>复制请求或文件夹</button><button onClick={()=>{setActionTarget(undefined);setMoveTarget('');setMovePosition(0);setModal('move');}}>移动或排序</button><button onClick={()=>{setActionTarget(undefined);setModal('runner');}}>{request?'请求运行选项':'文件夹运行选项'}</button></>}<button onClick={()=>ask('重新加载会丢弃此集合或环境所有标签的未保存修改。',()=>safe(reloadCurrent))}>重新加载当前内容</button><button className="danger-text" onClick={()=>ask('确认删除 '+titleOf(tab!)+'？',()=>safe(()=>tab?.itemId?treeAction('delete'):removeDoc()).then(()=>setModal('')))}>删除</button></div></Modal>}
     {modal==='save-draft'&&<Modal title="保存请求" onClose={()=>{if(!changingStructure)setModal('');}}>

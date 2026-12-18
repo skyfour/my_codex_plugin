@@ -41,10 +41,11 @@ export const TOOL_DEFINITIONS = [
   ['api_import_interactive','App 专用：cURL 返回临时请求，其他格式沿用原有导入行为。',importInput,'importInteractive',false,'app'],
   ['api_export','导出 Postman 文档或请求 cURL；敏感值和 Keychain 引用始终排除。',z.object({kind,id,format:z.enum(['postman','curl']).optional(),itemId:id.optional()}).strict(),'export',true],
   ['api_file_upload','接收用户选择的文件，以 base64 保存为本地附件，返回可用于 file/formdata 的路径，最大 20 MB。',z.object({name:z.string().min(1),base64:z.string().max(28*1024*1024)}).strict(),'upload',false],
-  ['api_graphql_introspect','用户显式发送 GraphQL schema introspection；沿用保存请求的 URL、认证、环境、脚本和网络设置，返回可取消的 runId，不修改请求体。',z.object({collectionId:id,itemId:id,environmentId:id.optional()}).strict(),'graphqlIntrospect',false],
-  ['api_run_start','从本机执行 HTTP 请求或集合，运行脚本并返回 runId。可指定 itemId、environmentId、JSON/CSV 数据及选项。请求会实际影响目标服务。',z.object({collectionId:id,itemId:id.optional(),environmentId:id.optional(),data:z.array(object).optional(),dataText:z.string().optional(),dataFormat:z.enum(['json','csv']).optional(),options:options.optional()}).strict(),'start',false],
-  ['api_run_draft','App 专用：显式运行单个临时 HTTP 请求或 GraphQL schema introspection，返回 runId。请求会实际影响目标服务。',z.object({item:object,environmentId:id.optional(),introspect:z.boolean().optional()}).strict(),'runDraft',false,'app'],
-  ['api_run_result','按 runId 读取状态、断言、日志和变量变化。默认排除响应正文；仅在需要分析正文时使用 includeBodies=true。',z.object({runId:id,includeBodies:z.boolean().optional()}).strict(),'result',true],
+  ['api_graphql_introspect','用户显式发送 GraphQL schema introspection；沿用保存请求的 URL、认证、环境、脚本和网络设置，返回可取消的 runId，不修改请求体。',z.object({previewKey:z.uuid().optional(),collectionId:id,itemId:id,environmentId:id.optional()}).strict(),'graphqlIntrospect',false],
+  ['api_run_start','从本机执行 HTTP 请求或集合，运行脚本并返回 runId。可指定 itemId、environmentId、JSON/CSV 数据及选项。请求会实际影响目标服务。',z.object({previewKey:z.uuid().optional(),collectionId:id,itemId:id.optional(),environmentId:id.optional(),data:z.array(object).optional(),dataText:z.string().optional(),dataFormat:z.enum(['json','csv']).optional(),options:options.optional()}).strict(),'start',false],
+  ['api_run_draft','App 专用：显式运行单个临时 HTTP 请求或 GraphQL schema introspection，返回 runId。请求会实际影响目标服务。',z.object({previewKey:z.uuid().optional(),item:object,environmentId:id.optional(),introspect:z.boolean().optional()}).strict(),'runDraft',false,'app'],
+  ['api_run_live_result','App 专用：凭本次发送生成的预览密钥读取即时响应正文，历史、日志和请求凭据仍脱敏。',z.object({runId:id,previewKey:z.uuid()}).strict(),'liveResult',true,'app'],
+  ['api_run_result','按 runId 读取状态、断言、日志和变量变化。默认排除响应正文；includeBodies=true 返回隐藏已知敏感值的正文。',z.object({runId:id,includeBodies:z.boolean().optional()}).strict(),'result',true],
   ['api_run_cancel','取消指定 runId 的运行。',z.object({runId:id}).strict(),'cancel',false],
 ];
 export async function invoke(service,name,args) {

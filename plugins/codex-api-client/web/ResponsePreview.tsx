@@ -36,7 +36,7 @@ export function ResponsePreview({response,onCopy}:{response:any,onCopy:(value:st
   const [mode,setMode]=useState('格式化'),[query,setQuery]=useState('');
   const [selection,setSelection]=useState<{offsets:number[],index:number}>();
   const body:string=response?.body||'',base64:string|undefined=response?.bodyBase64;
-  const mime:string=(response?.headers||[]).find((h:any)=>h.key?.toLowerCase()==='content-type')?.value?.split(';')[0]?.trim().toLowerCase()||'text/plain';
+  const mime:string=response?.mime||(response?.headers||[]).find((h:any)=>h.key?.toLowerCase()==='content-type')?.value?.split(';')[0]?.trim().toLowerCase()||'text/plain';
   const formatted=mode==='格式化';
   const {shown,isJSON}=useMemo(()=>formatted?formatResponse(body,mime):{shown:body,isJSON:false},[formatted,body,mime]);
   const offsets=useMemo(()=>{
@@ -102,8 +102,9 @@ export function ResponsePreview({response,onCopy}:{response:any,onCopy:(value:st
           <button aria-label="下一处匹配" title="下一处匹配（Enter）" disabled={!canNavigate} onClick={()=>jump(1)}>↓</button>
         </div>
       </>}
-      <button onClick={()=>onCopy(body)}>复制</button>
-      <button onClick={save}>保存响应</button>
+      {response?.bodyRedacted&&<small title="重新发送请求可查看原始响应">正文已脱敏</small>}
+      <button title="复制当前正文，可能含敏感信息" onClick={()=>onCopy(body)}>复制</button>
+      <button title="保存当前响应，可能含敏感信息" onClick={save}>保存响应</button>
     </div>
     {oversizedHTML?<p>HTML 预览超过 1 MiB，请查看原始正文或下载。</p>:
       srcdoc!==undefined?<><p className="panel-caption">静态隔离预览：脚本、导航和外部网络已禁用。</p><iframe title={visual?'Visualizer 预览':'HTML 预览'} sandbox="" referrerPolicy="no-referrer" srcDoc={srcdoc}/></>:

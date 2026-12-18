@@ -29,7 +29,12 @@ export function createServer({directory=defaultDataDirectory(),secrets}={}) {
   for(const [name,description,inputSchema,,readOnly,visibility]of TOOL_DEFINITIONS) {
     const config={title:name==='api_client_open'?'API 调试台':name,description,inputSchema,annotations:{readOnlyHint:readOnly,destructiveHint:name==='api_document_delete',openWorldHint:['api_run_start','api_run_draft','api_protocol_connect','api_protocol_action'].includes(name)}};
     const handler=async args=>{
-      try {const value=await invoke(service,name,args);return {content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value};}
+      try {
+        const value=await invoke(service,name,args);
+        // The App reads structuredContent. Do not echo live bodies into MCP text.
+        const content=name==='api_run_live_result'?[]:[{type:'text',text:JSON.stringify(value)}];
+        return {content,structuredContent:value};
+      }
       catch(error){return {isError:true,content:[{type:'text',text:error.message}]};}
     };
     const privateConfig=visibility==='app'?{...config,_meta:{ui:{visibility:['app']}}}:config;
