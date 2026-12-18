@@ -16,7 +16,7 @@ const sidebarIcons=[{src:`data:image/svg+xml;base64,${readFileSync(new URL('../a
 export const defaultDataDirectory=()=>process.env.CODEX_API_CLIENT_DATA_DIR||join(homedir(),'Library','Application Support','Codex API Client');
 export function createServer({directory=defaultDataDirectory(),secrets}={}) {
   const store=new Store(directory,secrets),service=new ApiService(store);
-  const server=new McpServer({name:'codex-api-client',version:'0.3.6',icons:sidebarIcons});
+  const server=new McpServer({name:'codex-api-client',version:'0.3.7',icons:sidebarIcons});
   const publishedTools=[];
   const appResourceMeta={ui:{
     prefersBorder:false,
