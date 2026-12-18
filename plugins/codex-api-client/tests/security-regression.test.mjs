@@ -56,7 +56,8 @@ test('short secrets cannot change run identity, lifecycle, or unrelated bytes vi
 });
 test('a live draft keeps response text and bytes intact without exposing request credentials or changing history',async t=>{
   const {service,store}=await setup(t);
-  const body='{"id":123,"token":"synthetic-credential","text":"例子"}\r\n';
+  const token=randomUUID();
+  const body=JSON.stringify({id:123,token,text:'例子'})+'\r\n';
   const server=http.createServer((req,res)=>{
     res.setHeader('Content-Type','application/json; charset=utf-8');
     res.setHeader('Set-Cookie','sid=synthetic-cookie; Path=/');
@@ -67,7 +68,7 @@ test('a live draft keeps response text and bytes intact without exposing request
   await service.put({kind:'globals',data:{values:[{key:'flag',value:'1',type:'secret'}]}});
   const previewKey=randomUUID();
   const {runId}=await invoke(service,'api_run_draft',{previewKey,item:{name:'Draft',request:{
-    url:'http://127.0.0.1:'+server.address().port,header:[{key:'Authorization',value:'Bearer synthetic-credential'}]
+    url:'http://127.0.0.1:'+server.address().port,header:[{key:'Authorization',value:'Bearer '+token}]
   }}});
   await service.active.get(runId).completion;
   const read=key=>invoke(service,'api_run_live_result',{runId,previewKey:key});
@@ -76,13 +77,15 @@ test('a live draft keeps response text and bytes intact without exposing request
   const {body:text,bodyBase64,...metadata}=live.responses[0];
   assert.equal(text,body);
   assert.deepEqual(Buffer.from(bodyBase64,'base64'),Buffer.from(body));
-  assert.doesNotMatch(JSON.stringify(metadata),/synthetic-credential|synthetic-cookie/);
+  assert.ok(!JSON.stringify(metadata).includes(token));
+  assert.doesNotMatch(JSON.stringify(metadata),/synthetic-cookie/);
   const history=await invoke(service,'api_run_result',{runId,includeBodies:true});
   assert.deepEqual(await read(randomUUID()),history);
   assert.deepEqual(store.getRun(runId),history);
-  assert.doesNotMatch(store.workspaceIdentity(),/synthetic-credential|synthetic-cookie/);
+  assert.ok(!store.workspaceIdentity().includes(token));
+  assert.doesNotMatch(store.workspaceIdentity(),/synthetic-cookie/);
   assert.ok(!store.workspaceIdentity().includes(previewKey));
-  assert.ok(!Buffer.from(history.responses[0].bodyBase64,'base64').includes('synthetic-credential'));
+  assert.ok(!Buffer.from(history.responses[0].bodyBase64,'base64').includes(token));
   await assert.rejects(invoke(service,'api_run_result',{runId,includeBodies:true,previewKey}));
 });
 test('a concurrent sensitivity change is preserved and prevents plaintext script persistence',async t=>{

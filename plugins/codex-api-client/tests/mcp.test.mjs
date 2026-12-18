@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -10,7 +11,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 test('plugin starts over stdio, exposes app and document tools, returns real persisted revisions', async t=>{
   const dir=await mkdtemp(join(tmpdir(),'api-mcp-'));
-  const transport=new StdioClientTransport({command:process.execPath,args:['--experimental-sqlite','src/server.mjs'],env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_API_CLIENT_DATA_DIR:dir},stderr:'pipe'});
+  const serverPath=fileURLToPath(new URL('../src/server.mjs',import.meta.url));
+  const transport=new StdioClientTransport({command:process.execPath,args:['--experimental-sqlite',serverPath],env:{PATH:process.env.PATH,HOME:process.env.HOME,CODEX_API_CLIENT_DATA_DIR:dir},stderr:'pipe'});
   const client=new Client({name:'acceptance',version:'1.0.0'});
   t.after(async()=>{await client.close();await rm(dir,{recursive:true,force:true});});
   await client.connect(transport);
